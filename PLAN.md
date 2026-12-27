@@ -10,7 +10,7 @@ The tool is in [benchmarks](benchmarks/README.md), with Windows commands and met
 
 - [x] Harness for startup, idle RAM and CPU, 5/10/20-tab memory, page load and responsiveness, with JSON and CSV export.
 - [x] Checked on Linux with stock Helium 0.23.4.1 (headless, no sandbox, `/proc` stand-in for process metrics). Process-tree control and system queries checked under Wine.
-- [ ] First Windows run: startup and idle passed; the first multi-tab page (a `.test` name mapped with `--host-resolver-rules`) never loaded. The cause is unconfirmed because it does not reproduce on Linux. Tabs now use one loopback IP each, with navigation diagnostics on failure. Rerun to confirm.
+- [x] First Windows run: startup and idle passed; the first multi-tab page (a `.test` name mapped with `--host-resolver-rules`) never loaded. The cause is unconfirmed because it does not reproduce on Linux. Tabs now use one loopback IP each, with navigation diagnostics on failure. A later Windows smoke test passed.
 - [x] Windows smoke test passes. Confirm non-zero `idle_cpu` and `private_bytes` in its results.
 - [ ] Retest paint and memory on Windows with `schema` 2. Fixed: first contentful paint was read before the browser published it, and idle memory was read later than tab memory. The Windows gap (idle 694 MiB, five tabs 394 MiB private working set) is not yet explained. On Linux, idle renderer memory fell from about 415 to 76 MiB between 6 and 44 seconds, so compare `idle_*`, `idle_late_*` and the per-process-type metrics.
 - [ ] Record stock and fork baselines, including cold starts after reboot. Needs the fork build from step 2.
