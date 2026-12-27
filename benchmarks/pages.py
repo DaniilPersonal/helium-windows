@@ -16,6 +16,8 @@ STARTUP_PAGE = f"""<!doctype html><meta charset=utf-8><title>startup</title>
 <h1>Benchmark start page</h1><script>{_BEACON}</script>"""
 
 # Used for tab memory: fixed DOM, retained JS heap and canvas pixels.
+# Completion is a flag polled over DevTools, so it does not depend on the
+# browser producing a frame.
 TAB_PAGE = f"""<!doctype html><meta charset=utf-8><title>tab</title>
 <style>p{{font:14px sans-serif;margin:2px}}</style>
 <canvas id=c width=800 height=600></canvas><div id=d></div><script>
@@ -31,7 +33,9 @@ for (let i = 0; i < 400; i++) {{
   g.fillStyle = 'hsl(' + (i * 37 % 360) + ',60%,50%)';
   g.fillRect(i * 53 % 760, i * 97 % 560, 40, 40);
 }}
-{_BEACON}</script>"""
+d.offsetHeight;  // force layout now rather than at the next frame
+addEventListener('load', () => window.benchmarkDone = true);
+</script>"""
 
 # Used for page load and responsiveness.
 LOAD_PAGE = f"""<!doctype html><meta charset=utf-8><title>load</title>

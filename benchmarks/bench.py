@@ -140,6 +140,8 @@ class Run:
                 lines.append("page state: " + json.dumps(cdp.evaluate(
                     "({href: location.href, readyState: document.readyState,"
                     " visibility: document.visibilityState,"
+                    " done: window.benchmarkDone === true,"
+                    " paint: performance.getEntriesByType('paint').map(e => e.name),"
                     " text: String(document.body && document.body.innerText).slice(0, 300)})",
                     session, 5)))
         except Exception as error:  # diagnostics must not hide the failure
@@ -227,29 +229,74 @@ class Run:
         finally:
             browser.close()
 
+    def poll(self, browser, session, condition, timeout):
+        """Evaluate condition in the page until true. Return False on timeout."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                if browser.cdp.evaluate(condition, session):
+                    return True
+            except CDPError:
+                # Navigation can replace the script context mid-evaluation.
+                if browser.tree.process.poll() is not None:
+                    raise
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+
+    def wait_complete(self, browser, session, url, flag):
+        condition = f"location.href === {json.dumps(url)} && ({flag})"
+        if not self.poll(browser, session, condition, 60):
+            raise TimeoutError(
+                f"page did not report completion\n{self.diagnose(browser, url)}")
+
     def open_tabs(self, browser, start_token, start_url, count):
-        """Load count tabs, one at a time so each renders in the foreground once."""
+        """Load count tabs one at a time. Return how many have painted.
+
+        Readiness comes from polling the page, not from the frame-dependent
+        HTTP beacon. A tab that has not painted is counted, not waited for.
+        """
         cdp = browser.connect()
-        self.await_page(browser, start_token, start_url)
+        # The first tab can appear in the target list shortly after start-up.
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                session = browser.session(f"id={start_token}")
+                break
+            except CDPError:
+                if time.monotonic() >= deadline:
+                    raise CDPError("start tab did not appear\n"
+                                   + self.diagnose(browser, start_url)) from None
+                time.sleep(0.1)
+        self.wait_complete(browser, session, start_url,
+                           "document.readyState === 'complete'")
+        painted = 0
         for index in range(count):
             # One loopback address per tab: separate sites, separate renderers.
-            token, url = self.new_url("/tab", f"127.0.0.{index + 2}")
-            if index == 0:
-                session = browser.session(f"id={start_token}")
-            else:
+            _, url = self.new_url("/tab", f"127.0.0.{index + 2}")
+            if index:
                 target = cdp.call("Target.createTarget", {"url": "about:blank"})
                 session = cdp.call("Target.attachToTarget", {
                     "targetId": target["targetId"], "flatten": True})["sessionId"]
             self.navigate(browser, session, url)
-            self.await_page(browser, token, url)
+            self.wait_complete(browser, session, url, "window.benchmarkDone === true")
+            # Normally immediate. Gives each tab a chance to paint while in front.
+            painted += self.poll(
+                browser, session,
+                "performance.getEntriesByName('first-contentful-paint').length > 0", 5)
             cdp.call("Target.detachFromTarget", {"sessionId": session})
+        return painted
 
     def tabs(self, exe, profile):
         for count in self.options.tabs:
             token, url = self.new_url("/start")
             browser = self.launch(exe, Path(profile, str(count)), url)
             try:
-                self.open_tabs(browser, token, url, count)
+                painted = self.open_tabs(browser, token, url, count)
+                if painted < count:
+                    print(f"warning: only {painted} of {count} tabs painted; "
+                          "memory may be understated", file=sys.stderr)
+                yield f"tabs_{count}_painted_tabs", painted, "tabs"
                 time.sleep(self.options.settle)
                 processes = browser.cdp.call("SystemInfo.getProcessInfo")["processInfo"]
                 renderers = sum(p["type"] == "renderer" for p in processes)

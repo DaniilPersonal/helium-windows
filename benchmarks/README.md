@@ -53,7 +53,7 @@ It refuses files with a different machine, power plan or settings unless you pas
 | `startup_warm` | The same with an existing profile and warm file cache. |
 | `idle_cpu` | Share of total CPU over 60 s with one static page, after 30 s. |
 | `idle_late_*` | The `idle_*` memory metrics again, after the CPU window. |
-| `idle_*`, `tabs_N_*` | Memory summed over the whole process tree, in MiB, with 1 or N tabs. Each tab has its own loopback address (`127.0.0.2` upwards), so it is a separate site with its own renderer. `tabs_N_renderer_count` also counts extension and spare renderers. |
+| `idle_*`, `tabs_N_*` | Memory summed over the whole process tree, in MiB, with 1 or N tabs. Each tab has its own loopback address (`127.0.0.2` upwards), so it is a separate site with its own renderer. `tabs_N_renderer_count` also counts extension and spare renderers. A tab is complete when its script sets a flag that the tool polls over DevTools. `tabs_N_painted_tabs` says how many also painted; memory from runs where it is below N may be understated. |
 | `*_sample_age` | Seconds from process start to the memory reading. |
 | `*_<type>_*` | Count and private memory per process type (browser, renderer, GPU, utility). `unlisted` processes are in the tree but not in the browser's list. |
 | `*_untracked_processes` | Processes the browser lists that the tool did not measure. Expect 0. |

@@ -6,9 +6,11 @@ import tempfile
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import bench
 import pages
+from cdp import CDPError
 
 
 def result(label, value, cpu="x"):
@@ -34,6 +36,28 @@ class Tests(unittest.TestCase):
         row = result("a", 100)["summary"][0]
         self.assertEqual((row["n"], row["median"], row["min"], row["max"]),
                          (3, 100, 99, 110))
+
+    def test_poll_retries_until_the_page_is_ready(self):
+        replies = [CDPError("context destroyed"), False, True]
+
+        def evaluate(condition, session):
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        browser = mock.Mock()
+        browser.cdp.evaluate = evaluate
+        browser.tree.process.poll.return_value = None
+        run = bench.Run(None, None, None)
+        self.assertTrue(run.poll(browser, "s", "done", 5))
+        self.assertEqual(replies, [])
+        replies.append(False)
+        self.assertFalse(run.poll(browser, "s", "done", 0))
+
+    def test_tab_page_completion_needs_no_frame(self):
+        self.assertIn("benchmarkDone", pages.TAB_PAGE)
+        self.assertNotIn("requestAnimationFrame", pages.TAB_PAGE)
 
     def test_memory_totals_split_by_process_type(self):
         processes = {1: {"private_bytes": 5, "private_working_set": 3, "working_set": 9},
