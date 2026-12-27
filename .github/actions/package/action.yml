@@ -1,5 +1,5 @@
-name: Package Windows release
-description: Finish the build, sign binaries, create and sign the installer, and upload packages
+name: Package Windows build
+description: Finish the build, create packages with optional signing, and upload them
 inputs:
   from_artifact:
     description: Restore the build tree from a previous job
@@ -7,24 +7,21 @@ inputs:
   arch:
     description: Target architecture (x86_64 or arm64)
     required: true
+  sign:
+    description: Sign packages with Azure Artifact Signing
+    default: false
   azure-tenant-id:
     description: AZURE_TENANT_ID
-    required: true
   azure-client-id:
     description: AZURE_CLIENT_ID
-    required: true
   azure-client-secret:
     description: AZURE_CLIENT_SECRET
-    required: true
   azure-signing-endpoint:
     description: AZURE_SIGNING_ENDPOINT
-    required: true
   azure-signing-account:
     description: AZURE_SIGNING_ACCOUNT
-    required: true
   azure-signing-certificate-name:
     description: AZURE_SIGNING_CERTIFICATE_NAME
-    required: true
   evs-account-name:
     description: EVS_ACCOUNT_NAME, the castLabs EVS account for Widevine VMP signing
   evs-passwd:
@@ -50,11 +47,13 @@ runs:
       run: throw 'Build did not finish within the available stages'
 
     - name: Set up signing runtime
+      if: inputs.sign == 'true'
       uses: actions/setup-dotnet@v4
       with:
         dotnet-version: '8.0.x'
 
     - name: Sign and package release
+      if: inputs.sign == 'true'
       id: release
       shell: pwsh
       working-directory: C:\helium-windows
@@ -79,6 +78,17 @@ runs:
         }
         python signing.py --arch $env:TARGET_ARCH --dlib Microsoft.ArtifactSigning.Client/bin/x64/Azure.CodeSigning.Dlib.dll
 
+    - name: Package unsigned build
+      if: inputs.sign != 'true'
+      id: unsigned
+      shell: pwsh
+      working-directory: C:\helium-windows
+      run: |
+        $artifacts = Join-Path $env:RUNNER_TEMP 'helium-unsigned'
+        python package.py --cpu-arch 64bit --output-dir $artifacts
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        "artifacts=$artifacts" >> $env:GITHUB_OUTPUT
+
     - name: Upload symbols
       uses: actions/upload-artifact@v4
       with:
@@ -96,6 +106,7 @@ runs:
       uses: ./.github/actions/stage
       with:
         upload_final: true
-        final_directory: ${{ steps.release.outputs.artifacts }}
+        final_directory: ${{ steps.release.outputs.artifacts || steps.unsigned.outputs.artifacts }}
+        unsigned: ${{ inputs.sign != 'true' }}
         arm: ${{ inputs.arch == 'arm64' }}
         from_artifact: false

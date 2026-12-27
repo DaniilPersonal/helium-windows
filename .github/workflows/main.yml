@@ -2,10 +2,18 @@ name: Build Windows binaries on Depot
 on:
   workflow_dispatch:
     inputs:
+      build-arm64:
+        type: boolean
+        description: 'Also build arm64'
+        default: false
+      sign:
+        type: boolean
+        description: 'Sign packages with Azure Artifact Signing'
+        default: false
       do-release:
         required: false
         type: boolean
-        description: 'Create a release after build is done'
+        description: 'Publish a prerelease (requires signing)'
         default: false
 
 permissions:
@@ -18,18 +26,19 @@ jobs:
     outputs:
       runner: ${{ steps.config.outputs.runner }}
     steps:
-      - name: Check Depot runner and signing configuration
+      - name: Check Depot runner and release options
         id: config
         shell: bash
         env:
           DEPOT_WINDOWS_RUNNER: ${{ vars.DEPOT_WINDOWS_RUNNER }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          AZURE_SIGNING_CERTIFICATE_NAME: ${{ secrets.AZURE_SIGNING_CERTIFICATE_NAME }}
+          SIGN: ${{ inputs.sign }}
+          DO_RELEASE: ${{ inputs.do-release }}
         run: |
+          if [[ "$DO_RELEASE" == true && "$SIGN" != true ]]; then
+            echo '::error::Release publication requires signing.'
+            exit 1
+          fi
+
           case "$DEPOT_WINDOWS_RUNNER" in
             depot-windows-2025|depot-windows-2025-4|depot-windows-2025-8|depot-windows-2025-16|depot-windows-2025-32|depot-windows-2025-64) ;;
             *)
@@ -38,6 +47,19 @@ jobs:
               ;;
           esac
 
+          echo "runner=$DEPOT_WINDOWS_RUNNER" >> "$GITHUB_OUTPUT"
+
+      - name: Check signing credentials
+        if: inputs.sign
+        shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_CERTIFICATE_NAME: ${{ secrets.AZURE_SIGNING_CERTIFICATE_NAME }}
+        run: |
           missing=()
           for name in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_CERTIFICATE_NAME; do
             if [[ -z "${!name}" ]]; then
@@ -49,31 +71,30 @@ jobs:
             exit 1
           fi
 
-          echo "runner=$DEPOT_WINDOWS_RUNNER" >> "$GITHUB_OUTPUT"
-
   build:
     name: Build ${{ matrix.arch }}
     needs: preflight
     strategy:
       matrix:
-        arch: [x86_64, arm64]
+        arch: ${{ fromJSON(inputs.build-arm64 && '["x86_64", "arm64"]' || '["x86_64"]') }}
       fail-fast: false
     uses: ./.github/workflows/build-steps.yml
     secrets:
-      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-      AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-      AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-      AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-      AZURE_SIGNING_CERTIFICATE_NAME: ${{ secrets.AZURE_SIGNING_CERTIFICATE_NAME }}
-      EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
+      AZURE_TENANT_ID: ${{ inputs.sign && secrets.AZURE_TENANT_ID || '' }}
+      AZURE_CLIENT_ID: ${{ inputs.sign && secrets.AZURE_CLIENT_ID || '' }}
+      AZURE_CLIENT_SECRET: ${{ inputs.sign && secrets.AZURE_CLIENT_SECRET || '' }}
+      AZURE_SIGNING_ENDPOINT: ${{ inputs.sign && secrets.AZURE_SIGNING_ENDPOINT || '' }}
+      AZURE_SIGNING_ACCOUNT: ${{ inputs.sign && secrets.AZURE_SIGNING_ACCOUNT || '' }}
+      AZURE_SIGNING_CERTIFICATE_NAME: ${{ inputs.sign && secrets.AZURE_SIGNING_CERTIFICATE_NAME || '' }}
+      EVS_PASSWD: ${{ inputs.sign && secrets.EVS_PASSWD || '' }}
     with:
       arch: ${{ matrix.arch }}
       runs-on: ${{ needs.preflight.outputs.runner }}
+      sign: ${{ inputs.sign }}
 
   publish-release:
     needs: build
-    if: ${{ inputs.do-release }}
+    if: ${{ inputs.do-release && inputs.sign }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -92,3 +113,4 @@ jobs:
       - uses: ./.github/actions/release
         with:
           version: ${{ steps.version.outputs.version }}
+          include-arm64: ${{ inputs.build-arm64 }}

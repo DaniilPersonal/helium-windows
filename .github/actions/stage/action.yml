@@ -15,12 +15,15 @@ inputs:
     required: false
     default: false
   upload_final:
-    description: Upload artifacts after installer creation and signing
+    description: Upload artifacts after packaging
     required: false
     default: false
   final_directory:
-    description: Directory of verified release artifacts to upload
+    description: Directory of final packages to upload
     required: false
+  unsigned:
+    description: Label the final artifact as unsigned
+    default: false
 outputs:
   finished:
     description: If a previous stage already finished the build, the stage will set all output variables to the input ones and exit

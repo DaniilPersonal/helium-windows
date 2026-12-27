@@ -1,9 +1,12 @@
 name: Publish Windows release
-description: Download both architecture packages and publish a prerelease with changelogs
+description: Download the signed packages and publish a prerelease with changelogs
 inputs:
   version:
     description: Version to use for the release and tag
     required: true
+  include-arm64:
+    description: Include the arm64 packages
+    default: false
 runs:
   using: composite
   steps:
@@ -13,6 +16,7 @@ runs:
         name: helium-x86_64
         path: release-artifacts
     - name: Download arm package
+      if: inputs.include-arm64 == 'true'
       uses: actions/download-artifact@v4
       with:
         name: helium-arm64

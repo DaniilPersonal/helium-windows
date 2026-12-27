@@ -1,7 +1,7 @@
 # Project plan
 
 1. Establish the two fork checkouts, pinned Windows source and manual build workflow.
-2. Connect Depot and configure signing. Run a Windows baseline build after approval and record its commits, hardware, workloads and measurements.
+2. After approval, run an unsigned x86_64 Windows baseline build and record its commits, hardware, workloads and measurements.
 3. Measure targeted changes against the baseline. Verify existing functionality before considering customisation.
 
 ## Upstream updates
@@ -22,10 +22,18 @@ git -C ~/var/apps/helium-windows remote add upstream https://github.com/imputnet
 python3 helium-chromium/devutils/lint.py -t .
 ```
 
-## Depot and signing
+## Unsigned test builds
+
+- On a Windows x64 development machine, follow the [README setup](README.md#setting-up). After approval, run `python build.py` and `python package.py` from the checkout. The unsigned installers and portable ZIP are written to `build`. Azure credentials are unnecessary.
+- For an approved hosted build, manually dispatch **Build Windows binaries on Depot**. The defaults build x86_64 only and upload `helium-x86_64-unsigned` for local testing. Enable **Also build arm64** to include arm64. Pushes and pull requests run patch lint only.
+
+## Depot access
 
 - Connect a Depot organisation to GitHub through the Depot GitHub App. Grant access to `DaniilPersonal/helium-windows` and allow the public fork in the Actions runner group. GitHub App authorisation supplies runner access. [Depot setup](https://depot.dev/docs/github-actions/quickstart)
 - Confirm billing and runner capacity, then set the GitHub Actions variable `DEPOT_WINDOWS_RUNNER` to an approved Windows Server 2025 label. Upstream used `depot-windows-2025-64`. Check disk, RAM and cost before selecting a size. [Depot runner types](https://depot.dev/docs/github-actions/runner-types)
-- Configure the Azure Artifact Signing account and profile, grant its service principal signing access, and add Actions secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT` and `AZURE_SIGNING_CERTIFICATE_NAME`. The current packaging path signs even when GitHub release publication is off.
+
+## Optional signing and publication
+
+- To sign packages, configure the Azure Artifact Signing account and profile, grant its service principal signing access, and add Actions secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT` and `AZURE_SIGNING_CERTIFICATE_NAME`. Then enable **Sign packages with Azure Artifact Signing** when dispatching the workflow.
 - For Widevine VMP signing, configure `EVS_ACCOUNT_NAME` and `EVS_PASSWD`. Review the fork's update feed and the `WINSPARKLE_ED_KEY` and `WINSPARKLE_AUTHENTICODE_ORG` settings before publishing.
-- After approval, manually dispatch **Build Windows binaries on Depot**. It builds x86_64 and arm64. Leave **Create a release after build is done** off for baseline testing. Pushes and pull requests run patch lint only.
+- Enable **Publish a prerelease (requires signing)** to publish the signed x86_64 packages and the signed arm64 packages if selected.

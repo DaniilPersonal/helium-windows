@@ -45,7 +45,9 @@ async function run() {
         const globber = await glob.create(path.join(finalDirectory, 'helium*'),
             {matchDirectories: false});
         let packageList = await globber.glob();
-        const finalArtifactName = arm ? 'helium-arm64' : 'helium-x86_64';
+        const unsigned = core.getBooleanInput('unsigned');
+        const architecture = arm ? 'arm64' : 'x86_64';
+        const finalArtifactName = `helium-${architecture}${unsigned ? '-unsigned' : ''}`;
         const maxUploadAttempts = 5;
         for (let attempt = 1; attempt <= maxUploadAttempts; ++attempt) {
             try {
