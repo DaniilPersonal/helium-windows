@@ -14,10 +14,10 @@ development tools need, and installs q. Every step is skipped when it is
 already done, so it is safe to run again.
 
 Run it from an elevated PowerShell, without cloning anything first:
-  irm https://raw.githubusercontent.com/imputnet/helium-windows/main/devutils/setup.ps1 | iex
+  irm https://raw.githubusercontent.com/DaniilPersonal/helium-windows/main/devutils/setup.ps1 | iex
 
 To pass options, run it like this instead:
-  iex "& {$(irm https://raw.githubusercontent.com/imputnet/helium-windows/main/devutils/setup.ps1)} -SkipDevDrive"
+  iex "& {$(irm https://raw.githubusercontent.com/DaniilPersonal/helium-windows/main/devutils/setup.ps1)} -SkipDevDrive"
 
 It can also be run from an existing checkout:
   powershell -ExecutionPolicy Bypass -File devutils\setup.ps1
@@ -50,7 +50,7 @@ param(
     [switch]$SkipDevDrive
 )
 
-$Repository = 'https://github.com/imputnet/helium-windows.git'
+$Repository = 'https://github.com/DaniilPersonal/helium-windows.git'
 
 function Write-Step($message) {
     Write-Host "==> $message" -ForegroundColor Cyan
@@ -163,6 +163,7 @@ function Initialize-Checkout($checkout) {
 
     # Leave an existing helium-chromium checkout alone, since it may have work in it.
     if (-not (Test-Path "$checkout\helium-chromium\.git")) {
+        Invoke-Native git -C $checkout submodule sync --recursive
         Invoke-Native git -C $checkout submodule update --init --recursive
     }
 

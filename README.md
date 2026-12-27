@@ -1,6 +1,9 @@
 # helium-windows
 
-Windows packaging for [Helium](https://github.com/imputnet/helium).
+Windows packaging for the [DaniilPersonal Helium fork](https://github.com/DaniilPersonal/helium).
+
+See [BRIEF.md](BRIEF.md) for the project objective and [PLAN.md](PLAN.md) for
+upstream updates and Depot setup.
 
 ## Credits
 
@@ -9,9 +12,7 @@ This repo is based on
 but is pretty heavily modified for Helium. Huge shout-out to everyone behind ungoogled-chromium,
 they made working with Chromium infinitely easier.
 
-A huge thank you to [Depot](https://depot.dev/) for sponsoring our runners, which handle the Windows
-builds of Helium. Their high-performance infrastructure lets us compile and package Helium at least
-8 times faster than with GitHub-hosted runners, allowing us to release new builds within hours, not days.
+[Depot](https://depot.dev/) sponsors the upstream Helium Windows build runners.
 
 ## License
 All code, patches, modified portions of imported code or patches, and
@@ -29,7 +30,7 @@ licensed under their [BSD 3-Clause license](LICENSE.ungoogled_chromium)).
 On Windows 11, run this in an elevated PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/imputnet/helium-windows/main/devutils/setup.ps1 | iex
+irm https://raw.githubusercontent.com/DaniilPersonal/helium-windows/main/devutils/setup.ps1 | iex
 ```
 
 It installs Git, clones helium-windows onto a [Dev Drive](https://learn.microsoft.com/en-us/windows/dev-drive/),
@@ -41,7 +42,7 @@ Drive gets a new clone on one, since builds are much faster there. See `Get-Help
 for options such as `-SkipDevDrive`, which you can pass like this:
 
 ```powershell
-iex "& {$(irm https://raw.githubusercontent.com/imputnet/helium-windows/main/devutils/setup.ps1)} -SkipDevDrive"
+iex "& {$(irm https://raw.githubusercontent.com/DaniilPersonal/helium-windows/main/devutils/setup.ps1)} -SkipDevDrive"
 ```
 
 ### Building a release

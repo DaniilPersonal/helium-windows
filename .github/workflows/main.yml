@@ -1,11 +1,7 @@
-name: Build and release binaries
+name: Build Windows binaries on Depot
 on:
   workflow_dispatch:
     inputs:
-      runner:
-        required: false
-        description: 'Runner image name'
-        default: 'windows-2025'
       do-release:
         required: false
         type: boolean
@@ -16,8 +12,48 @@ permissions:
   contents: read
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      runner: ${{ steps.config.outputs.runner }}
+    steps:
+      - name: Check Depot runner and signing configuration
+        id: config
+        shell: bash
+        env:
+          DEPOT_WINDOWS_RUNNER: ${{ vars.DEPOT_WINDOWS_RUNNER }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_CERTIFICATE_NAME: ${{ secrets.AZURE_SIGNING_CERTIFICATE_NAME }}
+        run: |
+          case "$DEPOT_WINDOWS_RUNNER" in
+            depot-windows-2025|depot-windows-2025-4|depot-windows-2025-8|depot-windows-2025-16|depot-windows-2025-32|depot-windows-2025-64) ;;
+            *)
+              echo '::error::Set DEPOT_WINDOWS_RUNNER to an approved Depot Windows Server 2025 runner label.'
+              exit 1
+              ;;
+          esac
+
+          missing=()
+          for name in AZURE_TENANT_ID AZURE_CLIENT_ID AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_SIGNING_CERTIFICATE_NAME; do
+            if [[ -z "${!name}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing Azure signing secrets: ${missing[*]}"
+            exit 1
+          fi
+
+          echo "runner=$DEPOT_WINDOWS_RUNNER" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.arch }}
+    needs: preflight
     strategy:
       matrix:
         arch: [x86_64, arm64]
@@ -33,7 +69,7 @@ jobs:
       EVS_PASSWD: ${{ secrets.EVS_PASSWD }}
     with:
       arch: ${{ matrix.arch }}
-      runs-on: ${{ inputs.runner }}
+      runs-on: ${{ needs.preflight.outputs.runner }}
 
   publish-release:
     needs: build
