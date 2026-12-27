@@ -49,15 +49,25 @@ It refuses files with a different machine, power plan or settings unless you pas
 
 | Metric | Meaning |
 | --- | --- |
-| `startup_fresh_profile` | Process start to first painted page, new profile. |
+| `startup_fresh_profile` | Process start to the page's first frame after load (`requestAnimationFrame`), new profile. The frame may not be on screen yet. |
 | `startup_warm` | The same with an existing profile and warm file cache. |
 | `idle_cpu` | Share of total CPU over 60 s with one static page, after 30 s. |
+| `idle_late_*` | The `idle_*` memory metrics again, after the CPU window. |
 | `idle_*`, `tabs_N_*` | Memory summed over the whole process tree, in MiB, with 1 or N tabs. Each tab has its own loopback address (`127.0.0.2` upwards), so it is a separate site with its own renderer. `tabs_N_renderer_count` also counts extension and spare renderers. |
+| `*_sample_age` | Seconds from process start to the memory reading. |
+| `*_<type>_*` | Count and private memory per process type (browser, renderer, GPU, utility). `unlisted` processes are in the tree but not in the browser's list. |
+| `*_untracked_processes` | Processes the browser lists that the tool did not measure. Expect 0. |
 | `page_*` | DOMContentLoaded, load and first contentful paint of a local page, cache disabled. |
 | `input_to_paint_*` | Time from a synthetic click to the next frame. Includes the wait for vsync. |
 | `script_workload` | Time for a fixed JavaScript and layout task. |
 
 Use `private_working_set` for memory where present (Task Manager's figure). `private_bytes` is committed memory. `working_set` counts shared pages once per process, so it overstates the total.
+
+`idle_*` and `tabs_N_*` are both read `--settle` seconds after the last page is ready, on a new profile, so both include first-run background work. Their pages differ: the idle page is nearly empty, while each tab page holds text, a canvas and JavaScript data. For a like-for-like series, add one tab: `--tabs 1 5 10 20`.
+
+`private_working_set` counts only memory currently in RAM, and Windows or the browser can trim it at any time. It can fall while `private_bytes` stays level, so read the two together.
+
+Runs made before `schema` 2 read idle memory later, and `compare` refuses to mix them with newer ones.
 
 ### Cold startup
 

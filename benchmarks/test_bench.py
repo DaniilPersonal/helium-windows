@@ -35,6 +35,23 @@ class Tests(unittest.TestCase):
         self.assertEqual((row["n"], row["median"], row["min"], row["max"]),
                          (3, 100, 99, 110))
 
+    def test_memory_totals_split_by_process_type(self):
+        processes = {1: {"private_bytes": 5, "private_working_set": 3, "working_set": 9},
+                     2: {"private_bytes": 7, "private_working_set": 4, "working_set": 9}}
+        totals = bench.total_memory(processes, {1: "browser", 3: "renderer"})
+        self.assertEqual(totals["private_working_set"], 7)
+        self.assertEqual(totals["browser_private_working_set"], 3)
+        self.assertEqual(totals["unlisted_private_working_set"], 4)
+        self.assertEqual(totals["untracked_processes"], 1)
+        del processes[2]["private_working_set"]
+        self.assertNotIn("private_working_set", bench.total_memory(processes, {}))
+
+    def test_compare_rejects_older_schema(self):
+        old, new = result("stock", 100), result("fork", 80)
+        new["schema"] = 2
+        with self.assertRaises(SystemExit):
+            self.compare(old, new)
+
     def test_compare_reports_change_from_first(self):
         self.assertIn("-20.0%", self.compare(result("stock", 100), result("fork", 80)))
 

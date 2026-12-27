@@ -122,14 +122,13 @@ class ProcessTree:
         return info.Pids[:info.InList]
 
     def memory(self):
-        """Sum memory over every live process in the tree, in bytes.
+        """Memory of every live process in the tree, in bytes, keyed by PID.
 
         working_set counts shared pages once per process. private_bytes is
         committed private memory. private_working_set (Task Manager's figure)
         is omitted on Windows versions that cannot report it.
         """
-        totals = {"process_count": 0, "working_set": 0, "private_bytes": 0}
-        private_ws, has_private_ws = 0, True
+        processes = {}
         for pid in self._pids():
             handle = OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
             if not handle:
@@ -138,20 +137,17 @@ class ProcessTree:
                 raise ctypes.WinError(ctypes.get_last_error())
             try:
                 info = _MemoryEx2(cb=ctypes.sizeof(_MemoryEx2))
-                if not GetMemory(handle, ctypes.byref(info), info.cb):
-                    has_private_ws = False
+                extended = bool(GetMemory(handle, ctypes.byref(info), info.cb))
+                if not extended:
                     info = _MemoryEx(cb=ctypes.sizeof(_MemoryEx))
                     _check(GetMemory(handle, ctypes.byref(info), info.cb))
-                totals["process_count"] += 1
-                totals["working_set"] += info.WorkingSetSize
-                totals["private_bytes"] += info.PrivateUsage
-                if has_private_ws:
-                    private_ws += info.PrivateWorkingSetSize
+                processes[pid] = {"working_set": info.WorkingSetSize,
+                                  "private_bytes": info.PrivateUsage}
+                if extended:
+                    processes[pid]["private_working_set"] = info.PrivateWorkingSetSize
             finally:
                 CloseHandle(handle)
-        if has_private_ws:
-            totals["private_working_set"] = private_ws
-        return totals
+        return processes
 
     def wait(self, timeout):
         self.process.wait(timeout)

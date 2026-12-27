@@ -21,6 +21,22 @@ import pages
 from cdp import CDP, CDPError
 
 SCENARIOS = ("startup", "idle", "tabs", "load")
+# Bump when a metric changes meaning, so compare does not mix old and new runs.
+SCHEMA = 2
+# Paint entries appear only after the frame is on screen, which can be later
+# than the page's ready report. startTime is the paint time, not the read time.
+TIMINGS_SCRIPT = """new Promise(done => {
+  const finish = fcp => {
+    const nav = performance.getEntriesByType('navigation')[0];
+    done({dcl: nav.domContentLoadedEventEnd, load: nav.loadEventEnd, fcp,
+          visibility: document.visibilityState});
+  };
+  new PerformanceObserver(list => {
+    const entry = list.getEntriesByName('first-contentful-paint')[0];
+    if (entry) finish(entry.startTime);
+  }).observe({type: 'paint', buffered: true});
+  setTimeout(() => finish(null), 15000);
+})"""
 # Identical for every browser under test.
 BROWSER_ARGS = [
     "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
@@ -169,19 +185,24 @@ class Run:
         self.timed_start(exe, profile)  # prime, discarded
         yield "startup_warm", self.timed_start(exe, profile), "ms"
 
-    def sample_memory(self, browser):
+    def sample_memory(self, browser, prefix):
+        """Median of five samples: tree totals and a split by process type."""
+        yield (f"{prefix}_sample_age",
+               time.perf_counter() - browser.started, "s")
         samples = []
         for _ in range(5):
-            samples.append(browser.tree.memory())
+            processes = browser.cdp.call("SystemInfo.getProcessInfo")["processInfo"]
+            types = {p["id"]: re.sub(r"\W+", "_", p["type"].lower()) for p in processes}
+            samples.append(total_memory(browser.tree.memory(), types))
             time.sleep(1)
-        return {key: statistics.median(s[key] for s in samples)
-                for key in samples[0] if all(key in s for s in samples)}
-
-    @staticmethod
-    def memory_metrics(prefix, memory):
-        for key, value in memory.items():
-            if key == "process_count":
-                yield f"{prefix}_process_count", value, "processes"
+        for key in dict.fromkeys(k for s in samples for k in s):
+            # An absent process type counts as zero; an unsupported total is left out.
+            if key.endswith("private_working_set") and not all(
+                    "private_working_set" in s for s in samples):
+                continue
+            value = statistics.median(s.get(key, 0) for s in samples)
+            if key.endswith(("process_count", "untracked_processes")):
+                yield f"{prefix}_{key}", value, "processes"
             else:
                 yield f"{prefix}_{key}", value / 2**20, "MiB"
 
@@ -192,13 +213,16 @@ class Run:
             self.await_page(browser, token, url)
             browser.connect()
             time.sleep(self.options.settle)
+            # Same point as tabs_N: settle seconds after the last page is ready.
+            yield from self.sample_memory(browser, "idle")
             cpu, wall = browser.tree.cpu_seconds(), time.perf_counter()
             time.sleep(self.options.idle_seconds)
             used = browser.tree.cpu_seconds() - cpu
             elapsed = time.perf_counter() - wall
             # Percent of the whole machine, as Task Manager reports it.
             yield "idle_cpu", 100 * used / elapsed / os.cpu_count(), "percent"
-            yield from self.memory_metrics("idle", self.sample_memory(browser))
+            # Shows how much memory changes while the browser stays idle.
+            yield from self.sample_memory(browser, "idle_late")
             browser.quit()
         finally:
             browser.close()
@@ -232,8 +256,7 @@ class Run:
                 if renderers < count:
                     raise CDPError(f"only {renderers} renderers for {count} tabs")
                 yield f"tabs_{count}_renderer_count", renderers, "processes"
-                yield from self.memory_metrics(
-                    f"tabs_{count}", self.sample_memory(browser))
+                yield from self.sample_memory(browser, f"tabs_{count}")
                 browser.quit()
             finally:
                 browser.close()
@@ -253,20 +276,17 @@ class Run:
                 token, url = self.new_url("/load")
                 self.navigate(browser, session, url)
                 self.await_page(browser, token, url)
-                timings.append(cdp.evaluate(
-                    "({dcl: performance.getEntriesByType('navigation')[0]"
-                    ".domContentLoadedEventEnd,"
-                    "load: performance.getEntriesByType('navigation')[0].loadEventEnd,"
-                    "fcp: (performance.getEntriesByName('first-contentful-paint')[0]"
-                    " || {}).startTime})", session))
+                timings.append(cdp.evaluate(TIMINGS_SCRIPT, session))
             for key, name in (("dcl", "page_dom_content_loaded"),
                               ("load", "page_load"),
                               ("fcp", "page_first_contentful_paint")):
                 values = [t[key] for t in timings if t.get(key) is not None]
                 if values:
                     yield name, statistics.median(values), "ms"
-                else:
-                    print(f"warning: no {name} reported; metric omitted",
+                if len(values) < len(timings):
+                    states = sorted({t["visibility"] for t in timings})
+                    print(f"warning: {name} missing from {len(timings) - len(values)}"
+                          f" of {len(timings)} navigations (tab {', '.join(states)})",
                           file=sys.stderr)
             point = cdp.evaluate(
                 "(r => ({x: r.x + r.width / 2, y: r.y + r.height / 2}))"
@@ -307,6 +327,23 @@ class Run:
                 finally:
                     browser.close()
         return self.details[str(exe)]
+
+
+def total_memory(processes, types):
+    """Add up per-process memory, overall and by the browser's process type."""
+    totals = {"process_count": len(processes),
+              # Processes the browser reports that the tree tracking missed.
+              "untracked_processes": len(set(types) - set(processes))}
+    for key in ("working_set", "private_bytes", "private_working_set"):
+        if all(key in p for p in processes.values()):
+            totals[key] = sum(p[key] for p in processes.values())
+    for pid, memory in processes.items():
+        kind = types.get(pid, "unlisted")
+        totals[f"{kind}_process_count"] = totals.get(f"{kind}_process_count", 0) + 1
+        for key in ("private_bytes", "private_working_set"):
+            if key in totals:
+                totals[f"{kind}_{key}"] = totals.get(f"{kind}_{key}", 0) + memory[key]
+    return totals
 
 
 def summarise(samples):
@@ -389,7 +426,7 @@ def run(options, backend):
     system = {**backend.system_info(), "logical_cpus": os.cpu_count(),
               "python": platform.python_version()}
     result = {
-        "schema": 1, "started": started.isoformat(), "complete": False,
+        "schema": SCHEMA, "started": started.isoformat(), "complete": False,
         "harness_commit": git("rev-parse", "HEAD"),
         "harness_dirty": bool(git("status", "--porcelain", "--", ".")),
         "system": system,
@@ -465,7 +502,8 @@ def compare(options):
     merged, first = {"browsers": {}, "summary": []}, None
     for path in options.results:
         result = json.loads(Path(path).read_text("utf-8"))
-        key = ({k: result["system"].get(k) for k in (
+        key = (result.get("schema"),
+               {k: result["system"].get(k) for k in (
                     "os_build", "cpu", "logical_cpus", "ram_bytes", "power_plan")},
                {k: v for k, v in result["settings"].items()
                 if k not in ("iterations", "scenarios")})
@@ -495,7 +533,8 @@ def parser():
     r.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=list(SCENARIOS))
     r.add_argument("--tabs", type=positive, nargs="+", default=[5, 10, 20])
     r.add_argument("--settle", type=float, default=30,
-                   help="seconds to wait before idle, tab and load measurements")
+                   help="seconds from the last page load to idle and tab memory, and before "
+                        "load tests")
     r.add_argument("--startup-settle", type=float, default=3,
                    help="seconds the browser stays open after a timed start")
     r.add_argument("--idle-seconds", type=float, default=60,
