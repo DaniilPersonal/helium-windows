@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""Compare Helium builds on Windows. See README.md in this directory."""
+import argparse
+import csv
+import datetime
+import hashlib
+import json
+import math
+import os
+import platform
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import pages
+from cdp import CDP, CDPError
+
+SCENARIOS = ("startup", "idle", "tabs", "load")
+# Identical for every browser under test.
+BROWSER_ARGS = [
+    "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
+    "--window-size=1280,800", "--window-position=0,0", "--no-proxy-server",
+    # Distinct fake sites give each tab its own renderer, served from loopback.
+    "--host-resolver-rules=MAP *.test 127.0.0.1",
+]
+FORBIDDEN_ARGS = ("--user-data-dir", "--profile-directory", "--remote-debugging",
+                  "--disk-cache-dir")
+
+
+class Browser:
+    """One launch of a browser with a caller-owned temporary profile."""
+
+    def __init__(self, backend, exe, profile, url, extra_args):
+        port_file = Path(profile, "DevToolsActivePort")
+        port_file.unlink(missing_ok=True)
+        self.cdp = None
+        self.tree = backend.ProcessTree(
+            [str(exe), f"--user-data-dir={profile}", *BROWSER_ARGS, *extra_args, url])
+        try:
+            self.started = time.perf_counter()
+            self.tree.resume()
+            self.port_file = port_file
+        except BaseException:
+            self.tree.close()
+            raise
+
+    def connect(self, timeout=60):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                port, path = self.port_file.read_text().split()
+                self.cdp = CDP(int(port), path)
+                return self.cdp
+            except (OSError, ValueError):
+                time.sleep(0.1)
+        raise TimeoutError("browser did not open its DevTools port")
+
+    def session(self, url_fragment):
+        """Attach to the tab whose URL contains url_fragment."""
+        for target in self.cdp.call("Target.getTargets")["targetInfos"]:
+            if target["type"] == "page" and url_fragment in target["url"]:
+                return self.cdp.call("Target.attachToTarget", {
+                    "targetId": target["targetId"], "flatten": True})["sessionId"]
+        raise CDPError(f"no tab matches {url_fragment}")
+
+    def quit(self):
+        """Close cleanly so a reused profile does not offer session restore."""
+        if not self.cdp:
+            self.connect()
+        try:
+            self.cdp.call("Browser.close", timeout=10)
+        except (CDPError, OSError):
+            pass  # the connection can drop before the reply arrives
+        self.tree.wait(30)
+
+    def close(self):
+        if self.cdp:
+            self.cdp.close()
+        self.tree.close()
+
+
+def remove_profile(path):
+    for _ in range(20):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.5)  # Windows releases file locks asynchronously
+    print(f"warning: could not delete temporary profile {path}", file=sys.stderr)
+
+
+class Run:
+    def __init__(self, options, backend, server):
+        self.options, self.backend, self.server = options, backend, server
+        self.token = 0
+        self.details = {}
+
+    def new_url(self, path, host="127.0.0.1"):
+        self.token += 1
+        token = f"t{self.token}"
+        return token, self.server.url(path, token, host)
+
+    def launch(self, exe, profile, url):
+        return Browser(self.backend, exe, profile, url, self.options.browser_arg)
+
+    def timed_start(self, exe, profile):
+        token, url = self.new_url("/start")
+        browser = self.launch(exe, profile, url)
+        try:
+            ready = self.server.wait_ready([token])
+            elapsed = (ready - browser.started) * 1000
+            # Let first-run initialisation be written before closing.
+            time.sleep(self.options.startup_settle)
+            browser.quit()
+        finally:
+            browser.close()
+        return elapsed
+
+    def startup(self, exe, profile):
+        # Fresh first: after a reboot, this is the only launch with a cold OS cache.
+        yield "startup_fresh_profile", self.timed_start(exe, profile), "ms"
+        self.timed_start(exe, profile)  # prime, discarded
+        yield "startup_warm", self.timed_start(exe, profile), "ms"
+
+    def sample_memory(self, browser):
+        samples = []
+        for _ in range(5):
+            samples.append(browser.tree.memory())
+            time.sleep(1)
+        return {key: statistics.median(s[key] for s in samples)
+                for key in samples[0] if all(key in s for s in samples)}
+
+    @staticmethod
+    def memory_metrics(prefix, memory):
+        for key, value in memory.items():
+            if key == "process_count":
+                yield f"{prefix}_process_count", value, "processes"
+            else:
+                yield f"{prefix}_{key}", value / 2**20, "MiB"
+
+    def idle(self, exe, profile):
+        token, url = self.new_url("/start")
+        browser = self.launch(exe, profile, url)
+        try:
+            self.server.wait_ready([token])
+            browser.connect()
+            time.sleep(self.options.settle)
+            cpu, wall = browser.tree.cpu_seconds(), time.perf_counter()
+            time.sleep(self.options.idle_seconds)
+            used = browser.tree.cpu_seconds() - cpu
+            elapsed = time.perf_counter() - wall
+            # Percent of the whole machine, as Task Manager reports it.
+            yield "idle_cpu", 100 * used / elapsed / os.cpu_count(), "percent"
+            yield from self.memory_metrics("idle", self.sample_memory(browser))
+            browser.quit()
+        finally:
+            browser.close()
+
+    def tabs(self, exe, profile):
+        for count in self.options.tabs:
+            directory = Path(profile, str(count))
+            tabs = [self.new_url("/tab", f"tab{i}.test") for i in range(count)]
+            browser = self.launch(exe, directory, tabs[0][1])
+            try:
+                cdp = browser.connect()
+                self.server.wait_ready([tabs[0][0]])
+                for token, url in tabs[1:]:
+                    cdp.call("Target.createTarget", {"url": url, "background": False})
+                    # One at a time: each tab renders in the foreground once.
+                    self.server.wait_ready([token])
+                time.sleep(self.options.settle)
+                yield from self.memory_metrics(
+                    f"tabs_{count}", self.sample_memory(browser))
+                browser.quit()
+            finally:
+                browser.close()
+
+    @staticmethod
+    def navigate(cdp, session, url):
+        # Start-up work inside the browser can abort an early navigation.
+        for _ in range(5):
+            error = cdp.call("Page.navigate", {"url": url}, session).get("errorText")
+            if not error:
+                return
+            if error != "net::ERR_ABORTED":
+                break
+            time.sleep(1)
+        raise CDPError(f"could not open {url}: {error}")
+
+    def load(self, exe, profile):
+        token, url = self.new_url("/start")
+        browser = self.launch(exe, profile, url)
+        try:
+            cdp = browser.connect()
+            self.server.wait_ready([token])
+            session = browser.session(f"id={token}")
+            cdp.call("Network.enable", session=session)
+            cdp.call("Network.setCacheDisabled", {"cacheDisabled": True}, session)
+            time.sleep(self.options.settle)
+            timings = []
+            for _ in range(self.options.navigations):
+                token, url = self.new_url("/load")
+                self.navigate(cdp, session, url)
+                self.server.wait_ready([token])
+                timings.append(cdp.evaluate(
+                    "({dcl: performance.getEntriesByType('navigation')[0]"
+                    ".domContentLoadedEventEnd,"
+                    "load: performance.getEntriesByType('navigation')[0].loadEventEnd,"
+                    "fcp: (performance.getEntriesByName('first-contentful-paint')[0]"
+                    " || {}).startTime})", session))
+            for key, name in (("dcl", "page_dom_content_loaded"),
+                              ("load", "page_load"),
+                              ("fcp", "page_first_contentful_paint")):
+                values = [t[key] for t in timings if t.get(key) is not None]
+                if values:
+                    yield name, statistics.median(values), "ms"
+            point = cdp.evaluate(
+                "(r => ({x: r.x + r.width / 2, y: r.y + r.height / 2}))"
+                "(document.getElementById('b').getBoundingClientRect())", session)
+            for index in range(self.options.clicks):
+                for kind in ("mousePressed", "mouseReleased"):
+                    cdp.call("Input.dispatchMouseEvent", {
+                        "type": kind, "button": "left", "clickCount": 1, **point}, session)
+                cdp.evaluate(
+                    "new Promise(done => { const wait = () => inputTimes.length > "
+                    f"{index} ? done() : setTimeout(wait, 5); wait(); }})", session)
+            latency = sorted(cdp.evaluate("inputTimes", session))
+            yield "input_to_paint_median", statistics.median(latency), "ms"
+            yield ("input_to_paint_p95",
+                   latency[math.ceil(len(latency) * 0.95) - 1], "ms")
+            yield ("script_workload",
+                   cdp.evaluate("scriptWorkload().ms", session, 180), "ms")
+            info = cdp.call("SystemInfo.getInfo")
+            self.details[str(exe)] = {
+                "cdp": cdp.call("Browser.getVersion"),
+                "gpu": [d.get("deviceString") for d in info["gpu"]["devices"]]}
+            browser.quit()
+        finally:
+            browser.close()
+
+    def version(self, exe):
+        """CDP version and GPU, for runs that skipped the load scenario."""
+        if str(exe) not in self.details:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
+                browser = self.launch(exe, profile, "about:blank")
+                try:
+                    cdp = browser.connect()
+                    info = cdp.call("SystemInfo.getInfo")
+                    self.details[str(exe)] = {
+                        "cdp": cdp.call("Browser.getVersion"),
+                        "gpu": [d.get("deviceString") for d in info["gpu"]["devices"]]}
+                    browser.quit()
+                finally:
+                    browser.close()
+        return self.details[str(exe)]
+
+
+def summarise(samples):
+    groups = {}
+    for s in samples:
+        groups.setdefault((s["browser"], s["metric"], s["unit"]), []).append(s["value"])
+    return [{"browser": b, "metric": m, "unit": u, "n": len(v),
+             "median": statistics.median(v), "mean": statistics.fmean(v),
+             "stdev": statistics.stdev(v) if len(v) > 1 else 0.0,
+             "min": min(v), "max": max(v)}
+            for (b, m, u), v in groups.items()]
+
+
+def write_results(directory, result):
+    result["summary"] = summarise(result["samples"])
+    (directory / "results.json").write_text(json.dumps(result, indent=2), "utf-8")
+    system = result["system"]
+    context = ["os", "os_build", "cpu", "logical_cpus", "ram_bytes", "power_plan"]
+    with open(directory / "samples.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["browser", "version", "scenario", "iteration", "metric",
+                         "value", "unit", *context])
+        for s in result["samples"]:
+            browser = result["browsers"][s["browser"]]
+            writer.writerow([
+                s["browser"], browser.get("file_version") or
+                browser.get("cdp", {}).get("product"), s["scenario"], s["iteration"],
+                s["metric"], s["value"], s["unit"], *(system.get(k) for k in context)])
+
+
+def git(*args):
+    try:
+        return subprocess.run(
+            ["git", "-C", str(Path(__file__).parent), *args], capture_output=True,
+            text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def labelled(value):
+    label, separator, rest = value.partition("=")
+    if not separator or not re.fullmatch(r"[\w.-]+", label) or not rest:
+        raise argparse.ArgumentTypeError("expected LABEL=VALUE")
+    return label, rest
+
+
+def positive(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def run(options, backend):
+    browsers = dict(options.browser)
+    if len(browsers) != len(options.browser):
+        sys.exit("browser labels must be unique")
+    for label, path in browsers.items():
+        browsers[label] = Path(path).resolve()
+        if not browsers[label].is_file():
+            sys.exit(f"{label}: no such executable: {path}")
+    for arg in options.browser_arg:
+        if arg.startswith(FORBIDDEN_ARGS):
+            sys.exit(f"{arg} is managed by the benchmark and cannot be overridden")
+    commits = dict(options.commit)
+    started = datetime.datetime.now(datetime.timezone.utc)
+    output = Path(options.output or
+                  f"benchmark-results/{started:%Y%m%dT%H%M%SZ}").resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    system = {**backend.system_info(), "logical_cpus": os.cpu_count(),
+              "python": platform.python_version()}
+    result = {
+        "schema": 1, "started": started.isoformat(), "complete": False,
+        "harness_commit": git("rev-parse", "HEAD"),
+        "harness_dirty": bool(git("status", "--porcelain", "--", ".")),
+        "system": system,
+        "settings": {
+            "workload_sha256": pages.workload_hash(), "browser_args": BROWSER_ARGS,
+            "extra_browser_args": options.browser_arg,
+            **{k: getattr(options, k) for k in (
+                "iterations", "scenarios", "tabs", "settle", "startup_settle",
+                "idle_seconds", "navigations", "clicks")}},
+        "browsers": {label: {"executable": path.name, "commit": commits.get(label)}
+                     for label, path in browsers.items()},
+        "samples": [],
+    }
+    server = pages.Server()
+    runner = Run(options, backend, server)
+    try:
+        for iteration in range(1, options.iterations + 1):
+            # Alternate the order so drift and cache effects do not favour one.
+            order = list(browsers)
+            if iteration % 2 == 0:
+                order.reverse()
+            for scenario in options.scenarios:
+                for label in order:
+                    print(f"iteration {iteration}/{options.iterations}: "
+                          f"{scenario} [{label}]", flush=True)
+                    profile = tempfile.mkdtemp(prefix="helium-bench-")
+                    try:
+                        for metric, value, unit in getattr(runner, scenario)(
+                                browsers[label], profile):
+                            result["samples"].append({
+                                "browser": label, "scenario": scenario,
+                                "iteration": iteration, "metric": metric,
+                                "value": round(value, 3), "unit": unit})
+                    finally:
+                        remove_profile(profile)
+                    write_results(output, result)
+        # Read binaries only now, so hashing cannot warm the first startup.
+        for label, path in browsers.items():
+            result["browsers"][label].update(
+                file_version=backend.file_version(path), sha256=sha256(path),
+                **runner.version(path))
+        result["complete"] = True
+    finally:
+        server.close()
+        write_results(output, result)
+    print_table(result)
+    print(f"\nResults: {output}")
+
+
+def print_table(result):
+    labels = list(result["browsers"])
+    medians = {(r["browser"], r["metric"]): r for r in result["summary"]}
+    metrics = dict.fromkeys(r["metric"] for r in result["summary"])
+    header = f"{'metric (median)':34}{'unit':>10}" + "".join(f"{x:>14}" for x in labels)
+    print("\n" + header + "".join(f"{x + ' vs ' + labels[0]:>20}" for x in labels[1:]))
+    for metric in metrics:
+        rows = [medians.get((label, metric)) for label in labels]
+        unit = next(r["unit"] for r in rows if r)
+        line = f"{metric:34}{unit:>10}" + "".join(
+            f"{r['median']:14.2f}" if r else f"{'-':>14}" for r in rows)
+        for r in rows[1:]:
+            base = rows[0]
+            line += (f"{100 * (r['median'] / base['median'] - 1):+19.1f}%"
+                     if r and base and base["median"] else f"{'-':>20}")
+        print(line)
+
+
+def compare(options):
+    """Merge result files, refusing mismatched machines or workloads."""
+    merged, first = {"browsers": {}, "summary": []}, None
+    for path in options.results:
+        result = json.loads(Path(path).read_text("utf-8"))
+        key = ({k: result["system"].get(k) for k in (
+                    "os_build", "cpu", "logical_cpus", "ram_bytes", "power_plan")},
+               {k: v for k, v in result["settings"].items()
+                if k not in ("iterations", "scenarios")})
+        if not result["complete"]:
+            print(f"warning: {path} is an incomplete run", file=sys.stderr)
+        if first and key != first and not options.force:
+            sys.exit(f"{path}: system or workload differs from {options.results[0]} "
+                     "(use --force to compare anyway)")
+        first = first or key
+        duplicate = set(result["browsers"]) & set(merged["browsers"])
+        if duplicate:
+            sys.exit(f"{path}: duplicate browser label(s): {', '.join(duplicate)}")
+        merged["browsers"].update(result["browsers"])
+        merged["summary"] += result["summary"]
+    print_table(merged)
+
+
+def parser():
+    top = argparse.ArgumentParser(description=__doc__)
+    commands = top.add_subparsers(dest="command", required=True)
+    r = commands.add_parser("run", help="measure one or more browsers")
+    r.add_argument("--browser", type=labelled, action="append", required=True,
+                   metavar="LABEL=EXE", help="repeat per build; first is the baseline")
+    r.add_argument("--commit", type=labelled, action="append", default=[],
+                   metavar="LABEL=TEXT", help="record the commits a build came from")
+    r.add_argument("--iterations", type=positive, default=5)
+    r.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=list(SCENARIOS))
+    r.add_argument("--tabs", type=positive, nargs="+", default=[5, 10, 20])
+    r.add_argument("--settle", type=float, default=30,
+                   help="seconds to wait before idle, tab and load measurements")
+    r.add_argument("--startup-settle", type=float, default=3,
+                   help="seconds the browser stays open after a timed start")
+    r.add_argument("--idle-seconds", type=float, default=60,
+                   help="CPU measurement window")
+    r.add_argument("--navigations", type=positive, default=5)
+    r.add_argument("--clicks", type=positive, default=30)
+    r.add_argument("--browser-arg", action="append", default=[],
+                   help="extra switch for every browser, e.g. --browser-arg=--foo")
+    r.add_argument("--output", help="new directory for results")
+    c = commands.add_parser("compare", help="tabulate saved results.json files")
+    c.add_argument("results", nargs="+")
+    c.add_argument("--force", action="store_true")
+    return top
+
+
+def main(argv=None, backend=None):
+    options = parser().parse_args(argv)
+    if options.command == "compare":
+        compare(options)
+        return
+    if backend is None:
+        if sys.platform != "win32":
+            sys.exit("'run' requires Windows")
+        import winproc as backend
+    run(options, backend)
+
+
+if __name__ == "__main__":
+    main()

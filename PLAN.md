@@ -4,6 +4,15 @@
 2. After approval, run an unsigned x86_64 Windows baseline build and record its commits, hardware, workloads and measurements.
 3. Measure targeted changes against the baseline. Verify existing functionality before considering customisation.
 
+## Module 2.1: performance benchmarking
+
+The tool is in [benchmarks](benchmarks/README.md), with Windows commands and metric definitions.
+
+- [x] Harness for startup, idle RAM and CPU, 5/10/20-tab memory, page load and responsiveness, with JSON and CSV export.
+- [x] Checked on Linux with stock Helium 0.23.4.1 (headless, no sandbox, `/proc` stand-in for process metrics). Process-tree control and system queries checked under Wine.
+- [ ] Short run on real Windows. Confirm non-zero `idle_cpu`, `private_bytes` and `private_working_set`, which Wine reports as zero.
+- [ ] Record stock and fork baselines, including cold starts after reboot. Needs the fork build from step 2.
+
 ## Upstream updates
 
 Keep both clones under `~/var/apps`, with `origin` pointing to the writable fork and `upstream` pointing to the corresponding Imputnet repository.
