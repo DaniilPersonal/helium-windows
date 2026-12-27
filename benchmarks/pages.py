@@ -1,4 +1,5 @@
 """Deterministic local workload pages and the loopback server that serves them."""
+import collections
 import hashlib
 import http.server
 import threading
@@ -89,11 +90,17 @@ def workload_hash():
 
 
 class Server:
-    """Serves ROUTES on 127.0.0.1 and records when each page reports ready."""
+    """Serves ROUTES on loopback addresses and records when pages report ready.
+
+    Every address in 127.0.0.0/8 is a separate site to the browser, so tabs get
+    separate renderers without any host name resolution.
+    """
 
     def __init__(self):
         self.ready = {}
         self.condition = threading.Condition()
+        self.log = collections.deque(maxlen=200)  # for failure diagnostics
+        self.servers = {}
         server = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -118,14 +125,25 @@ class Server:
                 self.end_headers()
                 self.wfile.write(data)
 
-            def log_message(self, *args):
-                pass
+            def log_message(self, template, *args):
+                # Also receives malformed requests, such as a TLS handshake.
+                server.log.append(
+                    f"{self.server.server_address[0]} {template % args}")
 
-        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.port = self.httpd.server_address[1]
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.handler = Handler
+        self.port = 0
+        self.listen("127.0.0.1")
+
+    def listen(self, host):
+        """Serve on another loopback address, using the same port."""
+        if host not in self.servers:
+            httpd = http.server.ThreadingHTTPServer((host, self.port), self.handler)
+            self.port = httpd.server_address[1]
+            self.servers[host] = httpd
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     def url(self, path, token, host="127.0.0.1"):
+        self.listen(host)
         return f"http://{host}:{self.port}{path}?id={token}"
 
     def wait_ready(self, tokens, timeout=60):
@@ -138,5 +156,6 @@ class Server:
             return max(self.ready[t] for t in tokens)
 
     def close(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
+        for httpd in self.servers.values():
+            httpd.shutdown()
+            httpd.server_close()

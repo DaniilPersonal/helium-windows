@@ -44,6 +44,17 @@ class Tests(unittest.TestCase):
             self.compare(*runs)
         self.assertIn("-20.0%", self.compare(*runs, extra=["--force"]))
 
+    def test_server_serves_each_loopback_address_and_logs(self):
+        server = pages.Server()
+        try:
+            url = server.url("/tab", "t1", "127.0.0.2")
+            with urllib.request.urlopen(url) as response:
+                self.assertEqual(response.status, 200)
+            self.assertIn("127.0.0.2", server.log[-1])
+            self.assertIn("/tab?id=t1", server.log[-1])
+        finally:
+            server.close()
+
     def test_server_records_ready_pages(self):
         server = pages.Server()
         try:

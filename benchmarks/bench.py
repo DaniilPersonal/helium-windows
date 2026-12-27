@@ -25,8 +25,6 @@ SCENARIOS = ("startup", "idle", "tabs", "load")
 BROWSER_ARGS = [
     "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
     "--window-size=1280,800", "--window-position=0,0", "--no-proxy-server",
-    # Distinct fake sites give each tab its own renderer, served from loopback.
-    "--host-resolver-rules=MAP *.test 127.0.0.1",
 ]
 FORBIDDEN_ARGS = ("--user-data-dir", "--profile-directory", "--remote-debugging",
                   "--disk-cache-dir")
@@ -110,11 +108,53 @@ class Run:
     def launch(self, exe, profile, url):
         return Browser(self.backend, exe, profile, url, self.options.browser_arg)
 
+    def diagnose(self, browser, url):
+        """Describe the browser and server state after a failed navigation."""
+        lines = [f"expected URL: {url}",
+                 f"browser process exit code: {browser.tree.process.poll()}"]
+        try:
+            cdp = browser.cdp or browser.connect(5)
+            targets = [t for t in cdp.call("Target.getTargets", timeout=5)["targetInfos"]
+                       if t["type"] == "page"]
+            lines += [f"tab: {t['url']} title={t['title']!r}" for t in targets]
+            for target in [t for t in targets if t["url"] == url] or targets[-1:]:
+                session = cdp.call("Target.attachToTarget", {
+                    "targetId": target["targetId"], "flatten": True})["sessionId"]
+                # A failed load shows Chromium's error page, with the net:: code.
+                lines.append("page state: " + json.dumps(cdp.evaluate(
+                    "({href: location.href, readyState: document.readyState,"
+                    " visibility: document.visibilityState,"
+                    " text: String(document.body && document.body.innerText).slice(0, 300)})",
+                    session, 5)))
+        except Exception as error:  # diagnostics must not hide the failure
+            lines.append(f"DevTools unavailable: {error!r}")
+        lines.append("recent server requests:")
+        lines += [f"  {entry}" for entry in list(self.server.log)[-10:]] or ["  none"]
+        return "\n".join(lines)
+
+    def await_page(self, browser, token, url):
+        try:
+            return self.server.wait_ready([token])
+        except TimeoutError as error:
+            raise TimeoutError(f"{error}\n{self.diagnose(browser, url)}") from None
+
+    def navigate(self, browser, session, url):
+        # Start-up work inside the browser can abort an early navigation.
+        for _ in range(5):
+            error = browser.cdp.call(
+                "Page.navigate", {"url": url}, session).get("errorText")
+            if not error:
+                return
+            if error != "net::ERR_ABORTED":
+                break
+            time.sleep(1)
+        raise CDPError(f"navigation failed: {error}\n{self.diagnose(browser, url)}")
+
     def timed_start(self, exe, profile):
         token, url = self.new_url("/start")
         browser = self.launch(exe, profile, url)
         try:
-            ready = self.server.wait_ready([token])
+            ready = self.await_page(browser, token, url)
             elapsed = (ready - browser.started) * 1000
             # Let first-run initialisation be written before closing.
             time.sleep(self.options.startup_settle)
@@ -149,7 +189,7 @@ class Run:
         token, url = self.new_url("/start")
         browser = self.launch(exe, profile, url)
         try:
-            self.server.wait_ready([token])
+            self.await_page(browser, token, url)
             browser.connect()
             time.sleep(self.options.settle)
             cpu, wall = browser.tree.cpu_seconds(), time.perf_counter()
@@ -163,43 +203,47 @@ class Run:
         finally:
             browser.close()
 
+    def open_tabs(self, browser, start_token, start_url, count):
+        """Load count tabs, one at a time so each renders in the foreground once."""
+        cdp = browser.connect()
+        self.await_page(browser, start_token, start_url)
+        for index in range(count):
+            # One loopback address per tab: separate sites, separate renderers.
+            token, url = self.new_url("/tab", f"127.0.0.{index + 2}")
+            if index == 0:
+                session = browser.session(f"id={start_token}")
+            else:
+                target = cdp.call("Target.createTarget", {"url": "about:blank"})
+                session = cdp.call("Target.attachToTarget", {
+                    "targetId": target["targetId"], "flatten": True})["sessionId"]
+            self.navigate(browser, session, url)
+            self.await_page(browser, token, url)
+            cdp.call("Target.detachFromTarget", {"sessionId": session})
+
     def tabs(self, exe, profile):
         for count in self.options.tabs:
-            directory = Path(profile, str(count))
-            tabs = [self.new_url("/tab", f"tab{i}.test") for i in range(count)]
-            browser = self.launch(exe, directory, tabs[0][1])
+            token, url = self.new_url("/start")
+            browser = self.launch(exe, Path(profile, str(count)), url)
             try:
-                cdp = browser.connect()
-                self.server.wait_ready([tabs[0][0]])
-                for token, url in tabs[1:]:
-                    cdp.call("Target.createTarget", {"url": url, "background": False})
-                    # One at a time: each tab renders in the foreground once.
-                    self.server.wait_ready([token])
+                self.open_tabs(browser, token, url, count)
                 time.sleep(self.options.settle)
+                processes = browser.cdp.call("SystemInfo.getProcessInfo")["processInfo"]
+                renderers = sum(p["type"] == "renderer" for p in processes)
+                if renderers < count:
+                    raise CDPError(f"only {renderers} renderers for {count} tabs")
+                yield f"tabs_{count}_renderer_count", renderers, "processes"
                 yield from self.memory_metrics(
                     f"tabs_{count}", self.sample_memory(browser))
                 browser.quit()
             finally:
                 browser.close()
 
-    @staticmethod
-    def navigate(cdp, session, url):
-        # Start-up work inside the browser can abort an early navigation.
-        for _ in range(5):
-            error = cdp.call("Page.navigate", {"url": url}, session).get("errorText")
-            if not error:
-                return
-            if error != "net::ERR_ABORTED":
-                break
-            time.sleep(1)
-        raise CDPError(f"could not open {url}: {error}")
-
     def load(self, exe, profile):
         token, url = self.new_url("/start")
         browser = self.launch(exe, profile, url)
         try:
             cdp = browser.connect()
-            self.server.wait_ready([token])
+            self.await_page(browser, token, url)
             session = browser.session(f"id={token}")
             cdp.call("Network.enable", session=session)
             cdp.call("Network.setCacheDisabled", {"cacheDisabled": True}, session)
@@ -207,8 +251,8 @@ class Run:
             timings = []
             for _ in range(self.options.navigations):
                 token, url = self.new_url("/load")
-                self.navigate(cdp, session, url)
-                self.server.wait_ready([token])
+                self.navigate(browser, session, url)
+                self.await_page(browser, token, url)
                 timings.append(cdp.evaluate(
                     "({dcl: performance.getEntriesByType('navigation')[0]"
                     ".domContentLoadedEventEnd,"
@@ -221,6 +265,9 @@ class Run:
                 values = [t[key] for t in timings if t.get(key) is not None]
                 if values:
                     yield name, statistics.median(values), "ms"
+                else:
+                    print(f"warning: no {name} reported; metric omitted",
+                          file=sys.stderr)
             point = cdp.evaluate(
                 "(r => ({x: r.x + r.width / 2, y: r.y + r.height / 2}))"
                 "(document.getElementById('b').getBoundingClientRect())", session)
@@ -332,6 +379,8 @@ def run(options, backend):
     for arg in options.browser_arg:
         if arg.startswith(FORBIDDEN_ARGS):
             sys.exit(f"{arg} is managed by the benchmark and cannot be overridden")
+    if max(options.tabs) > 253:
+        sys.exit("--tabs cannot exceed 253")
     commits = dict(options.commit)
     started = datetime.datetime.now(datetime.timezone.utc)
     output = Path(options.output or
@@ -383,6 +432,9 @@ def run(options, backend):
                 file_version=backend.file_version(path), sha256=sha256(path),
                 **runner.version(path))
         result["complete"] = True
+    except Exception as error:
+        result["error"] = f"{type(error).__name__}: {error}"
+        raise
     finally:
         server.close()
         write_results(output, result)
