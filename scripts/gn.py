@@ -28,13 +28,19 @@ if PGO_INSTRUMENT:
 
 
 def fetch_pgo_profile(arm):
-    """Download Helium's own PGO profile, and return whether one is published."""
+    """Download Helium's own PGO profile, and return whether one was written.
+
+    x64 release builds fail without it. None is published for ARM64 yet.
+    """
     profile = SOURCE_TREE / 'chrome' / 'build' / 'pgo_profiles' / 'helium.profdata'
     profile.unlink(missing_ok=True)
-    subprocess.run([
+    command = [
         sys.executable, HELIUM_REPO / 'utils' / 'pgo_profile.py', '--id',
         'windows-arm64' if arm else 'windows-x86_64', '-o', profile
-    ], check=True)
+    ]
+    if not arm:
+        command.append('--require')
+    subprocess.run(command, check=True)
     return profile.exists()
 
 
