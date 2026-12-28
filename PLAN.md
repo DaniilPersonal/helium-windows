@@ -16,6 +16,15 @@ The tool is in [benchmarks](benchmarks/README.md), with Windows commands and met
 - [ ] Review paint and memory in the Windows `schema` 2 results. Fixed: first contentful paint was read before the browser published it, and idle memory was read later than tab memory. The Windows gap (idle 694 MiB, five tabs 394 MiB private working set) is not yet explained. On Linux, idle renderer memory fell from about 415 to 76 MiB between 6 and 44 seconds, so compare `idle_*`, `idle_late_*` and the per-process-type metrics.
 - [ ] Record stock and fork baselines, including cold starts after reboot. Needs the fork build from step 2.
 
+## Module 2.2: WebUI code cache (x64)
+
+Branch `webui-code-cache`, browser `e90dedf8`, Chromium 159.0.8154.112.
+
+- [x] Generate caches (`flags.windows.gn`) and enable `WebUIBundledCodeCache` (Windows patch). GN disables generation for the ARM64 cross-build.
+- [x] `webui` benchmark scenario, smoke-tested on Linux with stock Helium 0.23.4.1.
+- [ ] After approval, build and run the [on/off benchmark](benchmarks/README.md#first-open-of-internal-pages). Check side panels, internal pages and package size.
+- [ ] Decide whether to extend caching to Settings. Chromium 159 caches only side panels and shared resources. Settings bundles its own copy of the shared code, so it gets no cache. Extending needs patches to its build, resource packing and URL map.
+
 ## Upstream updates
 
 Keep both clones under `~/var/apps`, with `origin` pointing to the writable fork and `upstream` pointing to the corresponding Imputnet repository.

@@ -39,6 +39,26 @@ python benchmarks\bench.py compare a\results.json b\results.json
 
 It refuses files with a different machine, power plan or settings unless you pass `--force`.
 
+## First open of internal pages
+
+The `webui` scenario is opt-in. For each page it starts a new profile, waits `--settle` seconds, then navigates the tab to `chrome://PAGE/`. To measure the effect of the bundled code cache, run one fork build with the cache on and off:
+
+```powershell
+python benchmarks\bench.py run `
+  --browser off=C:\bench\fork\chrome.exe `
+  --browser on=C:\bench\fork\chrome.exe `
+  --browser-arg-for off=--disable-features=WebUIBundledCodeCache `
+  --scenarios webui --iterations 10 `
+  --commit "off=windows:WINDOWS_SHA browser:BROWSER_SHA" `
+  --commit "on=windows:WINDOWS_SHA browser:BROWSER_SHA"
+```
+
+With the default pages this takes roughly an hour. `--pages` selects others.
+
+- `webui_PAGE_dom_content_loaded`, `_load` and `_first_contentful_paint` count from the start of the navigation. They do not show when late-loading content finishes.
+- `webui_PAGE_bundled_caches` counts script caches handed to renderers since launch. Expect 0 with the feature off. Chromium 159 generates caches for side panels and shared resources only, so expect 0 for `settings`, `history`, `downloads` and `extensions`. Their timings are controls, and any difference there is noise.
+- If `bookmarks-side-panel.top-chrome` also shows 0 with the feature on, the cache is not working, or the histogram did not arrive. Confirm with a startup trace of the `disabled-by-default-v8.compile` category.
+
 ## Before measuring
 
 - Plug in, pick one power plan, close other apps, and pause Windows Update and antivirus scans.

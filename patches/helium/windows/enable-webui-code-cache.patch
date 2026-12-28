@@ -1,0 +1,11 @@
+--- a/content/public/common/content_features.cc
++++ b/content/public/common/content_features.cc
+@@ -1448,7 +1448,7 @@
+ 
+ // Enables build-time generated resource-bundled code caches for WebUI pages.
+ // See crbug.com/375509504 for details.
+-BASE_FEATURE(kWebUIBundledCodeCache, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kWebUIBundledCodeCache, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ // Enables populating the WebUI URL to code cache resource map.
+ const base::FeatureParam<bool> kWebUIBundledCodeCacheGenerateResourceMap{

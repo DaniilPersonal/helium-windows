@@ -1,4 +1,6 @@
 enable_cdm_host_verification=true
 enable_swiftshader=false
+# Overrides the shared flags.gn. GN turns this off again for the ARM64 cross-build.
+enable_webui_generate_code_cache=true
 is_debug=false
 target_cpu="x64"

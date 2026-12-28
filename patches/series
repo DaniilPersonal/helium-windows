@@ -1,5 +1,7 @@
 upstream-fixes/backport-clang-fpm-helper-linkage.patch
 
+helium/windows/enable-webui-code-cache.patch
+
 helium/windows/updater/winsparkle-drop-3rdparty-deps.patch
 helium/windows/updater/winsparkle-api-extensions.patch
 helium/windows/updater/winsparkle-headless-ui.patch
