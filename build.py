@@ -119,7 +119,7 @@ def main():
     if not args.ci or not (SOURCE_TREE / 'BUILD.gn').exists():
         prepare_source(args)
 
-    if not args.ci or not OUT_DIR.exists():
+    if not args.ci or not (OUT_DIR / 'args.gn').exists():
         gn.write_args(args.arm, args.dev)
 
     if not args.ci or not (OUT_DIR / 'build.ninja').exists():
