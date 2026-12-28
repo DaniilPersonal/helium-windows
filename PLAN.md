@@ -16,6 +16,13 @@ The tool is in [benchmarks](benchmarks/README.md), with Windows commands and met
 - [ ] Review paint and memory in the Windows `schema` 2 results. Fixed: first contentful paint was read before the browser published it, and idle memory was read later than tab memory. The Windows gap (idle 694 MiB, five tabs 394 MiB private working set) is not yet explained. On Linux, idle renderer memory fell from about 415 to 76 MiB between 6 and 44 seconds, so compare `idle_*`, `idle_late_*` and the per-process-type metrics.
 - [ ] Record stock and fork baselines, including cold starts after reboot. Needs the fork build from step 2.
 
+## Module 3.1: x64 PGO profile validation
+
+- [x] x64 release builds fail without a checksum-verified PGO profile. Another patch version on the same branch is accepted. ARM64 is unchanged. PGO and ThinLTO settings are unchanged.
+- [x] Browser commit `0b022bd0`, pinned by Windows commit `ade2ceb`. Unit tests and patch lint passed. The published `159.0.8154.112` profile was readable by the matching Chromium `llvm-profdata`.
+- [ ] Compilation (needs approval): build x64 and confirm the log names the profile and `args.gn` sets `pgo_data_path`. Check how well the profile matches the code, and confirm ThinLTO is active.
+- [ ] Performance validation: compare the build with the Module 2.1 baselines.
+
 ## Upstream updates
 
 Keep both clones under `~/var/apps`, with `origin` pointing to the writable fork and `upstream` pointing to the corresponding Imputnet repository.
