@@ -96,6 +96,12 @@ class Tests(unittest.TestCase):
         finally:
             server.close()
 
+    def test_browser_arg_for_needs_a_known_label(self):
+        with tempfile.NamedTemporaryFile() as exe:
+            with self.assertRaisesRegex(SystemExit, "no browser labelled"):
+                bench.main(["run", "--browser", f"on={exe.name}",
+                            "--browser-arg-for", "off=--x"], backend=object())
+
     def test_server_records_ready_pages(self):
         server = pages.Server()
         try:

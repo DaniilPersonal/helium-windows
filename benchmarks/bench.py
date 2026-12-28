@@ -21,6 +21,10 @@ import pages
 from cdp import CDP, CDPError
 
 SCENARIOS = ("startup", "idle", "tabs", "load")
+# Opt-in: first open of internal pages, keyed by the URL's host.
+ALL_SCENARIOS = (*SCENARIOS, "webui")
+WEBUI_PAGES = ("settings", "history", "downloads", "extensions",
+               "bookmarks-side-panel.top-chrome")
 # Bump when a metric changes meaning, so compare does not mix old and new runs.
 SCHEMA = 2
 # Paint entries appear only after the frame is on screen, which can be later
@@ -115,6 +119,7 @@ class Run:
         self.options, self.backend, self.server = options, backend, server
         self.token = 0
         self.details = {}
+        self.label_args = []  # extra switches for the build being measured
 
     def new_url(self, path, host="127.0.0.1"):
         self.token += 1
@@ -122,7 +127,8 @@ class Run:
         return token, self.server.url(path, token, host)
 
     def launch(self, exe, profile, url):
-        return Browser(self.backend, exe, profile, url, self.options.browser_arg)
+        return Browser(self.backend, exe, profile, url,
+                       [*self.options.browser_arg, *self.label_args])
 
     def diagnose(self, browser, url):
         """Describe the browser and server state after a failed navigation."""
@@ -245,7 +251,10 @@ class Run:
             time.sleep(0.1)
 
     def wait_complete(self, browser, session, url, flag):
-        condition = f"location.href === {json.dumps(url)} && ({flag})"
+        self.wait_for(browser, session, url,
+                      f"location.href === {json.dumps(url)} && ({flag})")
+
+    def wait_for(self, browser, session, url, condition):
         if not self.poll(browser, session, condition, 60):
             raise TimeoutError(
                 f"page did not report completion\n{self.diagnose(browser, url)}")
@@ -359,6 +368,41 @@ class Run:
         finally:
             browser.close()
 
+    def webui(self, exe, profile):
+        """Time the first open of each internal page, one new profile per page."""
+        for page in self.options.pages:
+            token, url = self.new_url("/start")
+            browser = self.launch(exe, Path(profile, page), url)
+            try:
+                self.await_page(browser, token, url)
+                cdp = browser.connect()
+                session = browser.session(f"id={token}")
+                # Keep start-up work out of the measurement.
+                time.sleep(self.options.settle)
+                self.navigate(browser, session, f"chrome://{page}/")
+                # Chromium's error page has a different host.
+                self.wait_for(browser, session, f"chrome://{page}/",
+                              f"location.host === {json.dumps(page)}"
+                              " && document.readyState === 'complete'")
+                timing = cdp.evaluate(TIMINGS_SCRIPT, session)
+                name = "webui_" + re.sub(r"\W+", "_", page)
+                yield f"{name}_dom_content_loaded", timing["dcl"], "ms"
+                yield f"{name}_load", timing["load"], "ms"
+                if timing["fcp"] is None:
+                    print(f"warning: {page} reported no first contentful paint",
+                          file=sys.stderr)
+                else:
+                    yield f"{name}_first_contentful_paint", timing["fcp"], "ms"
+                time.sleep(1)  # let the renderer's histograms reach the browser
+                histograms = cdp.call("Browser.getHistograms", {
+                    "query": "WebUIBundledCodeCacheFetcher.DidReceiveCachedCode"})
+                # A boolean histogram's sum is the number of true samples.
+                yield (f"{name}_bundled_caches",
+                       sum(h["sum"] for h in histograms["histograms"]), "scripts")
+                browser.quit()
+            finally:
+                browser.close()
+
     def version(self, exe):
         """CDP version and GPU, for runs that skipped the load scenario."""
         if str(exe) not in self.details:
@@ -460,7 +504,12 @@ def run(options, backend):
         browsers[label] = Path(path).resolve()
         if not browsers[label].is_file():
             sys.exit(f"{label}: no such executable: {path}")
-    for arg in options.browser_arg:
+    label_args = {label: [] for label in browsers}
+    for label, arg in options.browser_arg_for:
+        if label not in label_args:
+            sys.exit(f"--browser-arg-for: no browser labelled {label}")
+        label_args[label].append(arg)
+    for arg in [*options.browser_arg, *(a for _, a in options.browser_arg_for)]:
         if arg.startswith(FORBIDDEN_ARGS):
             sys.exit(f"{arg} is managed by the benchmark and cannot be overridden")
     if max(options.tabs) > 253:
@@ -482,8 +531,10 @@ def run(options, backend):
             "extra_browser_args": options.browser_arg,
             **{k: getattr(options, k) for k in (
                 "iterations", "scenarios", "tabs", "settle", "startup_settle",
-                "idle_seconds", "navigations", "clicks")}},
-        "browsers": {label: {"executable": path.name, "commit": commits.get(label)}
+                "idle_seconds", "navigations", "clicks")},
+            **({"pages": options.pages} if "webui" in options.scenarios else {})},
+        "browsers": {label: {"executable": path.name, "commit": commits.get(label),
+                             "args": label_args[label]}
                      for label, path in browsers.items()},
         "samples": [],
     }
@@ -499,6 +550,7 @@ def run(options, backend):
                 for label in order:
                     print(f"iteration {iteration}/{options.iterations}: "
                           f"{scenario} [{label}]", flush=True)
+                    runner.label_args = label_args[label]
                     profile = tempfile.mkdtemp(prefix="helium-bench-")
                     try:
                         for metric, value, unit in getattr(runner, scenario)(
@@ -577,7 +629,8 @@ def parser():
     r.add_argument("--commit", type=labelled, action="append", default=[],
                    metavar="LABEL=TEXT", help="record the commits a build came from")
     r.add_argument("--iterations", type=positive, default=5)
-    r.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=list(SCENARIOS))
+    r.add_argument("--scenarios", nargs="+", choices=ALL_SCENARIOS,
+                   default=list(SCENARIOS))
     r.add_argument("--tabs", type=positive, nargs="+", default=[5, 10, 20])
     r.add_argument("--settle", type=float, default=30,
                    help="seconds from the last page load to idle and tab memory, and before "
@@ -590,6 +643,10 @@ def parser():
     r.add_argument("--clicks", type=positive, default=30)
     r.add_argument("--browser-arg", action="append", default=[],
                    help="extra switch for every browser, e.g. --browser-arg=--foo")
+    r.add_argument("--browser-arg-for", type=labelled, action="append", default=[],
+                   metavar="LABEL=SWITCH", help="extra switch for one build")
+    r.add_argument("--pages", nargs="+", default=list(WEBUI_PAGES),
+                   help="hosts of the chrome:// pages opened by the webui scenario")
     r.add_argument("--output", help="new directory for results")
     c = commands.add_parser("compare", help="tabulate saved results.json files")
     c.add_argument("results", nargs="+")
