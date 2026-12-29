@@ -18,7 +18,7 @@ The tool is in [benchmarks](benchmarks/README.md), with Windows commands and met
 
 ## Module 2.2: WebUI code cache (x64)
 
-Branch `webui-code-cache`, browser `e90dedf8`, Chromium 159.0.8154.112.
+Chromium 159.0.8154.112. Included in the build candidate.
 
 - [x] Generate caches (`flags.windows.gn`) and enable `WebUIBundledCodeCache` (Windows patch). GN disables generation for the ARM64 cross-build.
 - [x] `webui` benchmark scenario, smoke-tested on Linux with stock Helium 0.23.4.1.
@@ -31,6 +31,26 @@ Branch `webui-code-cache`, browser `e90dedf8`, Chromium 159.0.8154.112.
 - [x] Browser commit `0b022bd0`, pinned by Windows commit `ade2ceb`. Unit tests and patch lint passed. The published `159.0.8154.112` profile was readable by the matching Chromium `llvm-profdata`.
 - [ ] Compilation (needs approval): build x64 and confirm the log names the profile and `args.gn` sets `pgo_data_path`. Check how well the profile matches the code, and confirm ThinLTO is active.
 - [ ] Performance validation: compare the build with the Module 2.1 baselines.
+
+## Module 4.1: memory flags
+
+- [x] Six flag names and defaults checked in Chromium 159.0.8154.112 source.
+- [x] One-command [flag test](benchmarks/README.md#memory-flags). Run on Linux headless with a stand-in process tracker (`baseline` and `all`). Unit tests passed.
+- [ ] Run on Windows. It works with any Chromium 159 build, so it needs no compile. GPU counters are untested on Windows.
+- [ ] Decide which flags to adopt as defaults.
+
+## Module 5.1: CPU, startup and background review
+
+- [x] Reviewed Helium's added timers and blocking file reads. Push connects only with subscriptions, the sync poll belongs to the vault backend, and the reviewed Windows updater reads are tiny. No change made.
+- [x] Bang catalogue releases unused capacity (browser `4d93112c`). Saving unmeasured, likely under a few MiB.
+- [ ] Needs a build and profile before changing: canvas double readback and extra noising buffer (output must stay byte-identical), loading bar animation, uBlock localisation at startup, per-trigger bang string copies.
+
+## Build candidate
+
+Branch `candidate/memory-1` in both repositories. Browser `4d93112c`: fork `main` (including upstream's extension storage and event fixes and other changes since `e90dedf8`) plus the bang fix. Windows adds PGO validation, the WebUI code cache and the flag test.
+
+- [ ] After approval, push the browser branch first, then the Windows branch.
+- [ ] After approval, build x64, then complete the Module 2.2 and 3.1 checks and benchmark against stock.
 
 ## Upstream updates
 
