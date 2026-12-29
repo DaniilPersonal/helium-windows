@@ -52,7 +52,14 @@ Branch `candidate/memory-1` in both repositories. Browser `d7719c05`: fork `main
 - [x] Both branches pushed, browser first.
 - [x] Workflows enabled in both forks (Actions disabled and re-enabled through the API). Pushes now start runs.
 - [x] Hosted validation passed. Browser `d7719c05`: [Code Validation](https://github.com/DaniilPersonal/helium/actions/runs/52612514850) and [patch and i18n lint](https://github.com/DaniilPersonal/helium/actions/runs/52612514868). Windows `551c829`: [patch lint](https://github.com/DaniilPersonal/helium-windows/actions/runs/52613999290). Windows unit tests passed locally only; no workflow runs them.
-- [ ] After approval, build x64, then complete the Module 2.2 and 3.1 checks and benchmark against stock.
+- [x] Build prepared (2026-12-30):
+  - Pins: browser `d7719c05`, Chromium 159.0.8154.112, revision 4. Source and dependency URLs respond. The x64 PGO profile downloads and verifies.
+  - All 477 browser and Windows patches apply to the files from the build's Chromium, uBlock and WinSparkle archives. None targets a pruned file. Patch lint and 14 benchmark tests passed.
+  - Depot: the `depot-managed-runners` app covers all organisation repositories. `DEPOT_WINDOWS_RUNNER` is `depot-windows-2025-64` (64 vCPU, 256 GB RAM, 250 GB disk).
+  - Estimate: 57 to 70 minutes, $15 to $18 at [$0.256/min](https://depot.dev/docs/github-actions/runner-types) list price, before any plan allowance. Based on four upstream x64 builds on this runner (2026-12-08 to 18). Jobs have no timeout below GitHub's default, so a hung 6-hour stage would list at about $92.
+  - Unsigned, without auto-update (no WinSparkle variables). Artifacts and symbols expire after 4 days.
+- [ ] Check in Depot: active plan or payment method. Check in GitHub organisation settings: the runner group allows public repositories. Neither is readable with the current token.
+- [ ] After approval, dispatch x64 with `gh workflow run main.yml -R DaniilPersonal/helium-windows --ref candidate/memory-1`, then complete the Module 2.2 and 3.1 checks and benchmark against stock.
 
 ### Changes newer than stock
 
