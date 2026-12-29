@@ -63,15 +63,19 @@ With the default pages this takes roughly an hour. `--pages` selects others.
 
 Tests each proposed flag on one build, alone and together. Flags are launch switches, so any Chromium 159 build works and nothing is compiled.
 
+Screen first: one run per variant except `spare`, about 45 minutes (estimated).
+
 ```powershell
 python benchmarks\flags.py C:\bench\fork\chrome.exe
 ```
 
-Five iterations of eight variants take about 4.5 hours. For a 10-minute check that it works:
+One run has no spread, so it only shortlists. Validate promising variants with five runs each (about 100 minutes for two plus the baseline):
 
 ```powershell
-python benchmarks\flags.py C:\bench\fork\chrome.exe --iterations 1 --early 10 --late 30
+python benchmarks\flags.py C:\bench\fork\chrome.exe --validate webgl tiles
 ```
+
+To check that the script works, add `--early 10 --late 30` (about 10 minutes). Do not judge flags from it: tile and frame reclaim take five minutes.
 
 Keep the machine alone and the browser window uncovered. Each run opens `--memory-tabs` (10) pages with WebGL, long content and JavaScript data, waits, then returns to every tab.
 
@@ -94,7 +98,7 @@ Keep the machine alone and the browser window uncovered. Each run opens `--memor
 | `memory_scroll_frame_p95` | 95th percentile frame interval while scrolling. It does not detect blank areas, so also scroll by hand. |
 | `memory_webgl_tabs` | Below the tab count, the WebGL results do not apply. |
 
-Adopt a flag only if `memory_late_*` falls by more than the run-to-run spread (`stdev`) without slower switching or scrolling. `spare` acts only when Windows reports memory pressure, so expect no difference on a machine with free RAM. The pages are synthetic: confirm a winner with your own tabs.
+Adopt a flag only after validation, if `memory_late_*` falls by more than the run-to-run spread (`stdev`) without slower switching or scrolling. `spare` acts only when Windows reports memory pressure, so expect no difference on a machine with free RAM. The pages are synthetic: confirm a winner with your own tabs.
 
 ## Before measuring
 

@@ -35,8 +35,8 @@ Chromium 159.0.8154.112. Included in the build candidate.
 ## Module 4.1: memory flags
 
 - [x] Six flag names and defaults checked in Chromium 159.0.8154.112 source.
-- [x] One-command [flag test](benchmarks/README.md#memory-flags). Run on Linux headless with a stand-in process tracker (`baseline` and `all`). Unit tests passed.
-- [ ] Run on Windows. It works with any Chromium 159 build, so it needs no compile. GPU counters are untested on Windows.
+- [x] One-command [flag test](benchmarks/README.md#memory-flags): one-run screening, five-run validation of shortlisted variants. Full path run on Linux headless with a stand-in process tracker (`baseline` and `all`). Unit tests passed.
+- [ ] Screen and validate on Windows. It works with any Chromium 159 build, so it needs no compile. GPU counters are untested on Windows.
 - [ ] Decide which flags to adopt as defaults.
 
 ## Module 5.1: CPU, startup and background review
@@ -49,8 +49,25 @@ Chromium 159.0.8154.112. Included in the build candidate.
 
 Branch `candidate/memory-1` in both repositories. Browser `4d93112c`: fork `main` (including upstream's extension storage and event fixes and other changes since `e90dedf8`) plus the bang fix. Windows adds PGO validation, the WebUI code cache and the flag test.
 
-- [ ] After approval, push the browser branch first, then the Windows branch.
+- [ ] Push the browser branch first, then the Windows branch, and pass CI.
 - [ ] After approval, build x64, then complete the Module 2.2 and 3.1 checks and benchmark against stock.
+
+### Changes newer than stock
+
+Stock 0.23.4.1 pins browser `e90dedf8`. The candidate has the same Chromium (159.0.8154.112) and revision (4), so record commits with results. A stock comparison measures all of these together, not only the fork's changes. Flag tests use one build and are unaffected.
+
+| Change | Potential effect on comparisons |
+| --- | --- |
+| Stack sampling profiler off (#3270) | Lower startup and early CPU. Upstream measured 1953 to 1688 ms over the first 40 s on Windows. |
+| No extension storage scan on first write (#3296) | Lower startup I/O and browser memory with large extension storage, possibly including uBlock. |
+| No task per extension event (#3298) | Lower CPU with active extensions. |
+| Bundled WebUI code cache (Windows) | Faster first open of internal pages; larger package. |
+| Bang catalogue capacity | Slightly lower memory, unmeasured. |
+| Hyphenation dictionaries (#3275) | Layout and memory can differ on `hyphens: auto` pages. |
+| Secure DNS kept under unrelated policies (#3278) | Page loads can differ on managed machines. The local benchmark is unaffected. |
+| DevTools crash backports (#3286) | Benchmark stability only. |
+
+Also included, with no expected performance effect: popups-to-tabs fix, progress bar, focus ring and audio indicator fixes, password-manager extensions, recovery key format, enterprise device info, translation provider choice, uBlock file order and PGO profile validation.
 
 ## Upstream updates
 

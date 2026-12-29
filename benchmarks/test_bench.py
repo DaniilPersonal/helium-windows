@@ -79,7 +79,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(bench.gpu_memory("", {1}))
 
     def test_flag_variants_merge_features_into_one_switch(self):
-        args = flags.arguments("chrome.exe", list(flags.VARIANTS), ["--iterations", "1"])
+        args = flags.arguments("chrome.exe", list(flags.VARIANTS), [])
         options = bench.parser().parse_args(args)
         self.assertEqual(options.browser[0][0], "baseline")
         combined = [a for label, a in options.browser_arg_for if label == "all"]
@@ -91,6 +91,18 @@ class Tests(unittest.TestCase):
             self.assertLessEqual(set(value.split(",")),
                                  set(merged.split("=", 1)[1].split(",")), label)
         self.assertEqual(options.iterations, 1)
+
+    def test_flag_screening_is_one_run_and_validation_is_five(self):
+        def parse(*argv):
+            with mock.patch.object(bench, "main") as run:
+                flags.main(["chrome.exe", *argv])
+            options = bench.parser().parse_args(run.call_args.args[0])
+            return options.iterations, [label for label, _ in options.browser]
+
+        self.assertEqual(parse(), (1, flags.QUICK))
+        self.assertNotIn("spare", flags.QUICK)
+        self.assertEqual(parse("--validate", "tiles"), (5, ["baseline", "tiles"]))
+        self.assertEqual(parse("--iterations", "3"), (3, flags.QUICK))
 
     def test_memory_page_keeps_existing_workload_hash(self):
         self.assertNotIn("/mixed", pages.ROUTES)
