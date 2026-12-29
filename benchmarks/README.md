@@ -59,6 +59,43 @@ With the default pages this takes roughly an hour. `--pages` selects others.
 - `webui_PAGE_bundled_caches` counts script caches handed to renderers since launch. Expect 0 with the feature off. Chromium 159 generates caches for side panels and shared resources only, so expect 0 for `settings`, `history`, `downloads` and `extensions`. Their timings are controls, and any difference there is noise.
 - If `bookmarks-side-panel.top-chrome` also shows 0 with the feature on, the cache is not working, or the histogram did not arrive. Confirm with a startup trace of the `disabled-by-default-v8.compile` category.
 
+## Memory flags
+
+Tests each proposed flag on one build, alone and together. Flags are launch switches, so any Chromium 159 build works and nothing is compiled.
+
+```powershell
+python benchmarks\flags.py C:\bench\fork\chrome.exe
+```
+
+Five iterations of eight variants take about 4.5 hours. For a 10-minute check that it works:
+
+```powershell
+python benchmarks\flags.py C:\bench\fork\chrome.exe --iterations 1 --early 10 --late 30
+```
+
+Keep the machine alone and the browser window uncovered. Each run opens `--memory-tabs` (10) pages with WebGL, long content and JavaScript data, waits, then returns to every tab.
+
+| Variant | Flag |
+| --- | --- |
+| `webgl` | `WebGLDiscardBackBuffer`, `WebGLDeleteBuffersInBackground` |
+| `tiles` | `ReclaimPrepaintTilesWhenIdle` |
+| `frames` | disables `ScalableFrameEviction` |
+| `driver` | `ANGLETrimMemoryOnIdle` |
+| `spare` | `KillSpareRenderOnMemoryPressure` |
+| `heap` | `--js-flags=--memory-reducer-limit-based` |
+| `all` | all of the above |
+
+| Metric | Meaning |
+| --- | --- |
+| `memory_early_*`, `memory_late_*` | Memory `--early` (60) and `--late` (360) seconds after the last tab loaded. |
+| `*_gpu_dedicated`, `*_gpu_shared` | GPU memory of the process tree, as in Task Manager. |
+| `memory_background_cpu` | CPU between the two samples. |
+| `memory_tab_switch_*` | Time from switching to a tab until its second frame. |
+| `memory_scroll_frame_p95` | 95th percentile frame interval while scrolling. It does not detect blank areas, so also scroll by hand. |
+| `memory_webgl_tabs` | Below the tab count, the WebGL results do not apply. |
+
+Adopt a flag only if `memory_late_*` falls by more than the run-to-run spread (`stdev`) without slower switching or scrolling. `spare` acts only when Windows reports memory pressure, so expect no difference on a machine with free RAM. The pages are synthetic: confirm a winner with your own tabs.
+
 ## Before measuring
 
 - Plug in, pick one power plan, close other apps, and pause Windows Update and antivirus scans.

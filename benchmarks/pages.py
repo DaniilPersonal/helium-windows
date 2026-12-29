@@ -87,9 +87,51 @@ ROUTES = {
     "/app.js": ("text/javascript", APP),
 }
 
+# Used by the memory scenario: a full-window WebGL canvas, a long page to
+# prepaint, a retained JavaScript heap and some garbage.
+MIXED_PAGE = """<!doctype html><meta charset=utf-8><title>mixed</title>
+<style>canvas{position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-1}
+div{height:60px;margin:4px;font:16px sans-serif}</style>
+<canvas id=c></canvas><script>
+const c = document.getElementById('c');
+c.width = innerWidth * devicePixelRatio;
+c.height = innerHeight * devicePixelRatio;
+const gl = c.getContext('webgl');
+if (gl) { gl.clearColor(0.9, 0.9, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+window.webgl = !!gl;
+for (let i = 0; i < 400; i++) {
+  const d = document.createElement('div');
+  d.style.background = 'hsla(' + (i * 37 % 360) + ',60%,70%,0.5)';
+  d.textContent = 'Block ' + i + ' the quick brown fox jumps over the lazy dog';
+  document.body.appendChild(d);
+}
+const make = i => ({id: i, label: 'item-' + i});
+window.retained = Array.from({length: 100000}, (_, i) => make(i));
+for (let i = 0; i < 20; i++) Array.from({length: 100000}, (_, j) => make(j));
+addEventListener('load', () => window.benchmarkDone = true);
+</script>"""
 
-def workload_hash():
-    data = "".join(f"{path}\n{body}" for path, (_, body) in sorted(ROUTES.items()))
+# Returns the 95th percentile frame interval while scrolling down the page.
+SCROLL_SCRIPT = """new Promise(done => {
+  const times = [];
+  const step = now => {
+    times.push(now);
+    if (times.length > 60) {
+      const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b);
+      done(gaps[Math.ceil(gaps.length * 0.95) - 1]);
+      return;
+    }
+    scrollBy(0, 400);
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+})"""
+
+EXTRA_ROUTES = {"/mixed": ("text/html", MIXED_PAGE)}
+
+
+def workload_hash(routes=ROUTES):
+    data = "".join(f"{path}\n{body}" for path, (_, body) in sorted(routes.items()))
     return hashlib.sha256(data.encode()).hexdigest()
 
 
@@ -116,8 +158,8 @@ class Server:
                         server.ready.setdefault(token, time.perf_counter())
                         server.condition.notify_all()
                     kind, body = "text/plain", ""
-                elif url.path in ROUTES:
-                    kind, body = ROUTES[url.path]
+                elif url.path in ROUTES or url.path in EXTRA_ROUTES:
+                    kind, body = {**ROUTES, **EXTRA_ROUTES}[url.path]
                 else:
                     self.send_error(404)
                     return

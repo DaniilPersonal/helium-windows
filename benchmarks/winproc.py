@@ -121,6 +121,9 @@ class ProcessTree:
         _check(QueryJobInfo(self.job, 3, ctypes.byref(info), ctypes.sizeof(info), None))
         return info.Pids[:info.InList]
 
+    def pids(self):
+        return set(self._pids())
+
     def memory(self):
         """Memory of every live process in the tree, in bytes, keyed by PID.
 
@@ -171,6 +174,24 @@ class _Power(ctypes.Structure):
     _fields_ = [("ACLine", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
                 ("BatteryPercent", ctypes.c_ubyte), ("Saver", ctypes.c_ubyte),
                 ("LifeTime", w.DWORD), ("FullLifeTime", w.DWORD)]
+
+
+def gpu_counters():
+    """One "name dedicated shared" line per process and GPU, or "" on failure.
+
+    Uses CIM rather than performance counter paths, which are localised.
+    """
+    query = ("Get-CimInstance "
+             "Win32_PerfFormattedData_GPUPerformanceCounters_GPUProcessMemory | "
+             "ForEach-Object { '{0} {1} {2}' -f "
+             "$_.Name, $_.DedicatedUsage, $_.SharedUsage }")
+    try:
+        return subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", query],
+            capture_output=True, text=True, errors="replace", timeout=60,
+            check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def system_info():

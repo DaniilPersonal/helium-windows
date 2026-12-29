@@ -21,8 +21,8 @@ import pages
 from cdp import CDP, CDPError
 
 SCENARIOS = ("startup", "idle", "tabs", "load")
-# Opt-in: first open of internal pages, keyed by the URL's host.
-ALL_SCENARIOS = (*SCENARIOS, "webui")
+# Opt-in: idle memory reclaim (see flags.py) and first open of internal pages.
+ALL_SCENARIOS = (*SCENARIOS, "memory", "webui")
 WEBUI_PAGES = ("settings", "history", "downloads", "extensions",
                "bookmarks-side-panel.top-chrome")
 # Bump when a metric changes meaning, so compare does not mix old and new runs.
@@ -259,7 +259,7 @@ class Run:
             raise TimeoutError(
                 f"page did not report completion\n{self.diagnose(browser, url)}")
 
-    def open_tabs(self, browser, start_token, start_url, count):
+    def open_tabs(self, browser, start_token, start_url, count, path="/tab"):
         """Load count tabs one at a time. Return how many have painted.
 
         Readiness comes from polling the page, not from the frame-dependent
@@ -282,7 +282,7 @@ class Run:
         painted = 0
         for index in range(count):
             # One loopback address per tab: separate sites, separate renderers.
-            _, url = self.new_url("/tab", f"127.0.0.{index + 2}")
+            _, url = self.new_url(path, f"127.0.0.{index + 2}")
             if index:
                 target = cdp.call("Target.createTarget", {"url": "about:blank"})
                 session = cdp.call("Target.attachToTarget", {
@@ -316,6 +316,59 @@ class Run:
                 browser.quit()
             finally:
                 browser.close()
+
+    def memory(self, exe, profile):
+        """Memory early and late in an idle period, then the cost of returning."""
+        count, early, late = (self.options.memory_tabs, self.options.early,
+                              self.options.late)
+        token, url = self.new_url("/start")
+        browser = self.launch(exe, profile, url)
+        try:
+            self.open_tabs(browser, token, url, count, "/mixed")
+            cdp = browser.cdp
+            tabs = [t["targetId"] for t in cdp.call("Target.getTargets")["targetInfos"]
+                    if t["type"] == "page" and "/mixed?" in t["url"]]
+            if len(tabs) != count:
+                raise CDPError(f"found {len(tabs)} of {count} tabs")
+            loaded = time.perf_counter()
+            time.sleep(early)
+            yield from self.sample_memory(browser, "memory_early")
+            yield from self.sample_gpu(browser, "memory_early")
+            cpu, wall = browser.tree.cpu_seconds(), time.perf_counter()
+            time.sleep(max(0, loaded + late - wall))
+            used = browser.tree.cpu_seconds() - cpu
+            yield ("memory_background_cpu",
+                   100 * used / (time.perf_counter() - wall) / os.cpu_count(), "percent")
+            yield from self.sample_memory(browser, "memory_late")
+            yield from self.sample_gpu(browser, "memory_late")
+            # Return to every tab, oldest first, as reclaimed state is rebuilt.
+            switches, scrolls, webgl = [], [], 0
+            for target in tabs:
+                session = cdp.call("Target.attachToTarget", {
+                    "targetId": target, "flatten": True})["sessionId"]
+                start = time.perf_counter()
+                cdp.call("Target.activateTarget", {"targetId": target})
+                cdp.evaluate("new Promise(done => requestAnimationFrame("
+                             "() => requestAnimationFrame(() => done())))", session)
+                switches.append((time.perf_counter() - start) * 1000)
+                webgl += bool(cdp.evaluate("window.webgl", session))
+                scrolls.append(cdp.evaluate(pages.SCROLL_SCRIPT, session))
+                cdp.call("Target.detachFromTarget", {"sessionId": session})
+            yield "memory_tab_switch_median", statistics.median(switches), "ms"
+            yield "memory_tab_switch_max", max(switches), "ms"
+            yield "memory_scroll_frame_p95", statistics.median(scrolls), "ms"
+            yield "memory_webgl_tabs", webgl, "tabs"
+            browser.quit()
+        finally:
+            browser.close()
+
+    def sample_gpu(self, browser, prefix):
+        totals = gpu_memory(self.backend.gpu_counters(), browser.tree.pids())
+        if totals is None:
+            print("warning: no GPU memory counters for this browser", file=sys.stderr)
+            return
+        for key, value in totals.items():
+            yield f"{prefix}_gpu_{key}", value / 2**20, "MiB"
 
     def load(self, exe, profile):
         token, url = self.new_url("/start")
@@ -420,6 +473,18 @@ class Run:
         return self.details[str(exe)]
 
 
+def gpu_memory(text, pids):
+    """Sum gpu_counters() output over pids. None if none of them is listed."""
+    totals, found = {"dedicated": 0, "shared": 0}, False
+    for line in text.splitlines():
+        match = re.fullmatch(r"pid_(\d+)_\S* (\d+) (\d+)", line.strip())
+        if match and int(match[1]) in pids:
+            found = True
+            totals["dedicated"] += int(match[2])
+            totals["shared"] += int(match[3])
+    return totals if found else None
+
+
 def total_memory(processes, types):
     """Add up per-process memory, overall and by the browser's process type."""
     totals = {"process_count": len(processes),
@@ -512,8 +577,8 @@ def run(options, backend):
     for arg in [*options.browser_arg, *(a for _, a in options.browser_arg_for)]:
         if arg.startswith(FORBIDDEN_ARGS):
             sys.exit(f"{arg} is managed by the benchmark and cannot be overridden")
-    if max(options.tabs) > 253:
-        sys.exit("--tabs cannot exceed 253")
+    if max(*options.tabs, options.memory_tabs) > 253:
+        sys.exit("--tabs and --memory-tabs cannot exceed 253")
     commits = dict(options.commit)
     started = datetime.datetime.now(datetime.timezone.utc)
     output = Path(options.output or
@@ -532,7 +597,11 @@ def run(options, backend):
             **{k: getattr(options, k) for k in (
                 "iterations", "scenarios", "tabs", "settle", "startup_settle",
                 "idle_seconds", "navigations", "clicks")},
-            **({"pages": options.pages} if "webui" in options.scenarios else {})},
+            **({"pages": options.pages} if "webui" in options.scenarios else {}),
+            **({"memory_tabs": options.memory_tabs, "early": options.early,
+                "late": options.late,
+                "memory_workload_sha256": pages.workload_hash(pages.EXTRA_ROUTES)}
+               if "memory" in options.scenarios else {})},
         "browsers": {label: {"executable": path.name, "commit": commits.get(label),
                              "args": label_args[label]}
                      for label, path in browsers.items()},
@@ -632,6 +701,12 @@ def parser():
     r.add_argument("--scenarios", nargs="+", choices=ALL_SCENARIOS,
                    default=list(SCENARIOS))
     r.add_argument("--tabs", type=positive, nargs="+", default=[5, 10, 20])
+    r.add_argument("--memory-tabs", type=positive, default=10,
+                   help="tabs in the memory scenario; above 5 exercises frame eviction")
+    r.add_argument("--early", type=float, default=60,
+                   help="memory scenario: seconds idle before the first sample")
+    r.add_argument("--late", type=float, default=360,
+                   help="memory scenario: seconds idle before the second sample")
     r.add_argument("--settle", type=float, default=30,
                    help="seconds from the last page load to idle and tab memory, and before "
                         "load tests")

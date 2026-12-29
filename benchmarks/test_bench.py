@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import bench
+import flags
 import pages
 from cdp import CDPError
 
@@ -69,6 +70,30 @@ class Tests(unittest.TestCase):
         self.assertEqual(totals["untracked_processes"], 1)
         del processes[2]["private_working_set"]
         self.assertNotIn("private_working_set", bench.total_memory(processes, {}))
+
+    def test_gpu_memory_sums_only_the_browser_tree(self):
+        text = ("pid_1_luid_0x0_0x1_phys_0 100 10\r\n"
+                "pid_1_luid_0x0_0x2_phys_0 5 1\r\npid_9_luid_0x0_0x1_phys_0 7 7\r\n")
+        self.assertEqual(bench.gpu_memory(text, {1, 2}),
+                         {"dedicated": 105, "shared": 11})
+        self.assertIsNone(bench.gpu_memory("", {1}))
+
+    def test_flag_variants_merge_features_into_one_switch(self):
+        args = flags.arguments("chrome.exe", list(flags.VARIANTS), ["--iterations", "1"])
+        options = bench.parser().parse_args(args)
+        self.assertEqual(options.browser[0][0], "baseline")
+        combined = [a for label, a in options.browser_arg_for if label == "all"]
+        names = [a.split("=")[0] for a in combined]
+        self.assertEqual(len(names), len(set(names)))
+        for label, arg in options.browser_arg_for:
+            name, value = arg.split("=", 1)
+            merged = next(a for a in combined if a.startswith(name + "="))
+            self.assertLessEqual(set(value.split(",")),
+                                 set(merged.split("=", 1)[1].split(",")), label)
+        self.assertEqual(options.iterations, 1)
+
+    def test_memory_page_keeps_existing_workload_hash(self):
+        self.assertNotIn("/mixed", pages.ROUTES)
 
     def test_compare_rejects_older_schema(self):
         old, new = result("stock", 100), result("fork", 80)
