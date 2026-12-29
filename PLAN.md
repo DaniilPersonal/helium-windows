@@ -47,9 +47,10 @@ Chromium 159.0.8154.112. Included in the build candidate.
 
 ## Build candidate
 
-Branch `candidate/memory-1` in both repositories. Browser `4d93112c`: fork `main` (including upstream's extension storage and event fixes and other changes since `e90dedf8`) plus the bang fix. Windows adds PGO validation, the WebUI code cache and the flag test.
+Branch `candidate/memory-1` in both repositories. Browser `d7719c05`: fork `main` (including upstream's extension storage and event fixes and other changes since `e90dedf8`), the bang fix and upstream's patch refresh `c52cabb9`, without which the settings shortcut patch fails validation. Windows adds PGO validation, the WebUI code cache and the flag test.
 
-- [ ] Push the browser branch first, then the Windows branch, and pass CI.
+- [x] Both branches pushed, browser first. Browser [Code Validation](https://github.com/DaniilPersonal/helium/actions/runs/52607580939) passed (manual dispatch). Browser lint and Windows patch lint and unit tests passed locally.
+- [ ] Enable workflows in both forks' Actions tabs: pushes start no runs, so hosted patch lint has not run.
 - [ ] After approval, build x64, then complete the Module 2.2 and 3.1 checks and benchmark against stock.
 
 ### Changes newer than stock
