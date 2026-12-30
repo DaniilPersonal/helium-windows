@@ -44,6 +44,7 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 90
     outputs:
       finished: ${{ steps.stage.outputs.finished }}
       version: ${{ steps.package.outputs.version }}
@@ -74,3 +75,14 @@ jobs:
           azure-signing-certificate-name: ${{ secrets.AZURE_SIGNING_CERTIFICATE_NAME }}
           evs-account-name: ${{ vars.EVS_ACCOUNT_NAME }}
           evs-passwd: ${{ secrets.EVS_PASSWD }}
+      - name: Verify PGO and ThinLTO
+        if: steps.stage.outputs.finished == 'true' && inputs.arch == 'x86_64'
+        shell: pwsh
+        run: |
+          $out = 'C:\helium-windows\build\src\out\Default'
+          Get-Content "$out\args.gn"
+          $flags = Get-Content "$out\obj\base\base.ninja" | Select-String '^cflags'
+          $flags
+          foreach ($flag in '-flto=thin', '-fprofile-use=') {
+            if (-not ($flags -match [regex]::Escape($flag))) { throw "Missing $flag" }
+          }

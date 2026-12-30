@@ -202,8 +202,9 @@ jobs:
 
   package:
     needs: [build-1, build-2, build-3, build-4, build-5, build-6, build-7, build-8, build-9, build-10, build-11, build-12, build-13, build-14, build-15]
-    if: ${{ !cancelled() && !failure() && join(needs.*.outputs.version, '') == '' }}
+    if: ${{ !cancelled() && !failure() && !contains(needs.*.result, 'cancelled') && join(needs.*.outputs.version, '') == '' }}
     runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
