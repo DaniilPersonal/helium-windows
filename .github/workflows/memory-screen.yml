@@ -48,10 +48,13 @@ jobs:
       - name: Approximate the laptop display and power plan
         shell: pwsh
         run: |
-          try { Set-DisplayResolution -Width 2560 -Height 1440 -Force }
-          catch { Write-Warning "could not set 2560x1440: $_" }
-          powercfg /setactive SCHEME_BALANCED
           Add-Type -AssemblyName System.Windows.Forms
+          # The virtual display may not offer the laptop's mode; take the next best.
+          foreach ($mode in @(2560, 1440), @(1920, 1080)) {
+            Set-DisplayResolution -Width $mode[0] -Height $mode[1] -Force
+            if ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width -eq $mode[0]) { break }
+          }
+          powercfg /setactive SCHEME_BALANCED
           $size = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           "DISPLAY_SIZE=$($size.Width)x$($size.Height)" >> $env:GITHUB_ENV
       - name: Screen
