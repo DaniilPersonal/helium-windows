@@ -87,29 +87,86 @@ ROUTES = {
     "/app.js": ("text/javascript", APP),
 }
 
-# Used by the memory scenario: a full-window WebGL canvas, a long page to
-# prepaint, a retained JavaScript heap and some garbage.
-MIXED_PAGE = """<!doctype html><meta charset=utf-8><title>mixed</title>
-<style>canvas{position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:-1}
-div{height:60px;margin:4px;font:16px sans-serif}</style>
-<canvas id=c></canvas><script>
-const c = document.getElementById('c');
-c.width = innerWidth * devicePixelRatio;
-c.height = innerHeight * devicePixelRatio;
-const gl = c.getContext('webgl');
-if (gl) { gl.clearColor(0.9, 0.9, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
-window.webgl = !!gl;
-for (let i = 0; i < 400; i++) {
-  const d = document.createElement('div');
-  d.style.background = 'hsla(' + (i * 37 % 360) + ',60%,70%,0.5)';
-  d.textContent = 'Block ' + i + ' the quick brown fox jumps over the lazy dog';
-  document.body.appendChild(d);
-}
-const make = i => ({id: i, label: 'item-' + i});
-window.retained = Array.from({length: 100000}, (_, i) => make(i));
-for (let i = 0; i < 20; i++) Array.from({length: 100000}, (_, j) => make(j));
-addEventListener('load', () => window.benchmarkDone = true);
-</script>"""
+# Used by the memory scenario. The last octet of the tab's loopback address picks
+# one of five page kinds, so ten tabs hold two of each.
+SESSION_PAGE = """<!doctype html><meta charset=utf-8><title>session</title>
+<style>body{font:16px sans-serif;margin:0 40px}div{margin:8px}
+img,canvas{display:block;margin:8px 0;max-width:100%}</style><script>
+addEventListener('DOMContentLoaded', async () => {
+  const kind = ['article', 'feed', 'map', 'dashboard', 'app'][
+    location.hostname.split('.')[3] % 5];
+  const add = (tag, text) => {
+    const e = document.body.appendChild(document.createElement(tag));
+    if (text) e.textContent = text;
+    return e;
+  };
+  const words = i => ('Item ' + i + ' the quick brown fox jumps over the lazy dog. ')
+    .repeat(3);
+  const canvas = (width, height, seed) => {
+    const c = document.createElement('canvas');
+    c.width = width; c.height = height;
+    const g = c.getContext('2d');
+    for (let i = 0; i < 300; i++) {
+      g.fillStyle = 'hsl(' + ((i + seed) * 37 % 360) + ',60%,55%)';
+      g.fillRect(i * 53 % width, i * 97 % height, 60, 40);
+    }
+    return c;
+  };
+  // Decoded images, as on real articles and feeds.
+  const image = async seed => {
+    const blob = await new Promise(done => canvas(800, 450, seed).toBlob(done));
+    const img = add('img');
+    img.src = URL.createObjectURL(blob);
+    await img.decode();
+  };
+  window.tick = () => {};
+  if (kind === 'article' || kind === 'feed') {
+    for (let i = 0; i < (kind === 'feed' ? 30 : 12); i++) {
+      for (let j = 0; j < 8; j++) add('div', words(i * 8 + j));
+      await image(i);
+    }
+    window.retained = Array.from({length: 20000}, (_, i) => ({id: i, text: words(i)}));
+  } else if (kind === 'map') {
+    const c = add('canvas');
+    c.width = innerWidth * devicePixelRatio;
+    c.height = innerHeight * devicePixelRatio;
+    const gl = c.getContext('webgl');
+    window.webgl = !!gl;
+    if (gl) {
+      // Textures held on the GPU, redrawn while the tab is visible.
+      for (let i = 0; i < 24; i++) {
+        gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE,
+                      canvas(512, 512, i));
+      }
+      const draw = t => {
+        gl.clearColor(0.5 + Math.sin(t / 1000) / 4, 0.8, 0.9, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        requestAnimationFrame(draw);
+      };
+      requestAnimationFrame(draw);
+    }
+    for (let i = 0; i < 60; i++) add('div', words(i));
+  } else if (kind === 'dashboard') {
+    const charts = Array.from({length: 12}, (_, i) =>
+      document.body.appendChild(canvas(600, 300, i)));
+    let n = 0;
+    setInterval(() => {
+      const g = charts[n % 12].getContext('2d');
+      g.fillStyle = 'hsl(' + (n++ * 47 % 360) + ',70%,40%)';
+      g.fillRect(n * 31 % 560, n * 17 % 260, 40, 40);
+    }, 250);
+  } else {
+    window.retained = Array.from({length: 150000}, (_, i) => ({id: i, label: 'item-' + i}));
+    for (let i = 0; i < 2000; i++) add('div', words(i));
+    // Short-lived garbage, as an application allocates while in use.
+    window.tick = () => { window.scratch =
+      Array.from({length: 100000}, (_, i) => ({i, s: 'x' + i})); };
+    setInterval(tick, 5000);
+  }
+  window.benchmarkDone = true;
+});
+</script><body>"""
 
 # Returns the 95th percentile frame interval while scrolling down the page.
 SCROLL_SCRIPT = """new Promise(done => {
@@ -127,7 +184,7 @@ SCROLL_SCRIPT = """new Promise(done => {
   requestAnimationFrame(step);
 })"""
 
-EXTRA_ROUTES = {"/mixed": ("text/html", MIXED_PAGE)}
+EXTRA_ROUTES = {"/session": ("text/html", SESSION_PAGE)}
 
 
 def workload_hash(routes=ROUTES):

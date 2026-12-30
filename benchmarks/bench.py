@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare Helium builds on Windows. See README.md in this directory."""
 import argparse
+import contextlib
 import csv
 import datetime
 import hashlib
@@ -16,12 +17,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pages
 from cdp import CDP, CDPError
 
 SCENARIOS = ("startup", "idle", "tabs", "load")
-# Opt-in: idle memory reclaim (see flags.py) and first open of internal pages.
+# Opt-in: browsing-session memory (see flags.py) and first open of internal pages.
 ALL_SCENARIOS = (*SCENARIOS, "memory", "webui")
 WEBUI_PAGES = ("settings", "history", "downloads", "extensions",
                "bookmarks-side-panel.top-chrome")
@@ -317,43 +319,56 @@ class Run:
             finally:
                 browser.close()
 
-    def memory(self, exe, profile):
-        """Memory early and late in an idle period, then the cost of returning."""
-        count, early, late = (self.options.memory_tabs, self.options.early,
-                              self.options.late)
+    def memory(self, exe, profile, early=None, late=None):
+        """A browsing session: two tabs in use while the others wait behind them.
+
+        Samples memory early and late in the session, then returns to each
+        waiting tab.
+        """
+        count = self.options.memory_tabs
+        early = self.options.early if early is None else early
+        late = self.options.late if late is None else late
         token, url = self.new_url("/start")
         browser = self.launch(exe, profile, url)
         try:
-            self.open_tabs(browser, token, url, count, "/mixed")
+            self.open_tabs(browser, token, url, count, "/session")
             cdp = browser.cdp
-            tabs = [t["targetId"] for t in cdp.call("Target.getTargets")["targetInfos"]
-                    if t["type"] == "page" and "/mixed?" in t["url"]]
+            # Keyed by the last octet of each tab's address, which is its load order.
+            found = {int(urlsplit(t["url"]).hostname.split(".")[3]): t["targetId"]
+                     for t in cdp.call("Target.getTargets")["targetInfos"]
+                     if t["type"] == "page" and "/session?" in t["url"]}
+            octets = sorted(found)
+            tabs = [found[o] for o in octets]
             if len(tabs) != count:
                 raise CDPError(f"found {len(tabs)} of {count} tabs")
-            loaded = time.perf_counter()
-            time.sleep(early)
+            # Read every tab once, so each has drawn frames and tiles to reclaim.
+            webgl = 0
+            for target in tabs:
+                with self.front(cdp, target) as session:
+                    webgl += bool(cdp.evaluate("window.webgl === true", session))
+                    cdp.evaluate(pages.SCROLL_SCRIPT, session)
+            # The article and app tabs, if there are enough tabs to have both.
+            kinds = [o % 5 for o in octets]
+            active = [tabs[kinds.index(k)] for k in (0, 4) if k in kinds] or tabs[-1:]
+            waiting = [t for t in tabs if t not in active] or tabs
+            began = time.perf_counter()
+            self.use_until(cdp, active, began + early)
             yield from self.sample_memory(browser, "memory_early")
             yield from self.sample_gpu(browser, "memory_early")
             cpu, wall = browser.tree.cpu_seconds(), time.perf_counter()
-            time.sleep(max(0, loaded + late - wall))
+            self.use_until(cdp, active, began + late)
             used = browser.tree.cpu_seconds() - cpu
-            yield ("memory_background_cpu",
+            yield ("memory_session_cpu",
                    100 * used / (time.perf_counter() - wall) / os.cpu_count(), "percent")
             yield from self.sample_memory(browser, "memory_late")
             yield from self.sample_gpu(browser, "memory_late")
-            # Return to every tab, oldest first, as reclaimed state is rebuilt.
-            switches, scrolls, webgl = [], [], 0
-            for target in tabs:
-                session = cdp.call("Target.attachToTarget", {
-                    "targetId": target, "flatten": True})["sessionId"]
+            # Return to the waiting tabs, oldest first, as reclaimed state is rebuilt.
+            switches, scrolls = [], []
+            for target in waiting:
                 start = time.perf_counter()
-                cdp.call("Target.activateTarget", {"targetId": target})
-                cdp.evaluate("new Promise(done => requestAnimationFrame("
-                             "() => requestAnimationFrame(() => done())))", session)
-                switches.append((time.perf_counter() - start) * 1000)
-                webgl += bool(cdp.evaluate("window.webgl", session))
-                scrolls.append(cdp.evaluate(pages.SCROLL_SCRIPT, session))
-                cdp.call("Target.detachFromTarget", {"sessionId": session})
+                with self.front(cdp, target) as session:
+                    switches.append((time.perf_counter() - start) * 1000)
+                    scrolls.append(cdp.evaluate(pages.SCROLL_SCRIPT, session))
             yield "memory_tab_switch_median", statistics.median(switches), "ms"
             yield "memory_tab_switch_max", max(switches), "ms"
             yield "memory_scroll_frame_p95", statistics.median(scrolls), "ms"
@@ -361,6 +376,28 @@ class Run:
             browser.quit()
         finally:
             browser.close()
+
+    @contextlib.contextmanager
+    def front(self, cdp, target):
+        """Bring a tab to the front, wait for its second frame and attach to it."""
+        session = cdp.call("Target.attachToTarget", {
+            "targetId": target, "flatten": True})["sessionId"]
+        try:
+            cdp.call("Target.activateTarget", {"targetId": target})
+            cdp.evaluate("new Promise(done => requestAnimationFrame("
+                         "() => requestAnimationFrame(() => done())))", session)
+            yield session
+        finally:
+            cdp.call("Target.detachFromTarget", {"sessionId": session})
+
+    def use_until(self, cdp, tabs, deadline):
+        """Alternate between tabs, scrolling and working, until the deadline."""
+        turn = 0
+        while time.perf_counter() < deadline:
+            with self.front(cdp, tabs[turn % len(tabs)]) as session:
+                cdp.evaluate(f"tick(); scrollTo(0, {turn * 700 % 4200})", session)
+                time.sleep(max(0, min(10, deadline - time.perf_counter())))
+            turn += 1
 
     def sample_gpu(self, browser, prefix):
         totals = gpu_memory(self.backend.gpu_counters(), browser.tree.pids())
@@ -599,7 +636,7 @@ def run(options, backend):
                 "idle_seconds", "navigations", "clicks")},
             **({"pages": options.pages} if "webui" in options.scenarios else {}),
             **({"memory_tabs": options.memory_tabs, "early": options.early,
-                "late": options.late,
+                "late": options.late, "warmup": options.warmup,
                 "memory_workload_sha256": pages.workload_hash(pages.EXTRA_ROUTES)}
                if "memory" in options.scenarios else {})},
         "browsers": {label: {"executable": path.name, "commit": commits.get(label),
@@ -610,6 +647,17 @@ def run(options, backend):
     server = pages.Server()
     runner = Run(options, backend, server)
     try:
+        if options.warmup and "memory" in options.scenarios:
+            # In earlier runs the first multi-tab load was slower and used more
+            # memory, so load one session and discard it.
+            print("warm-up: memory (discarded)", flush=True)
+            label = next(iter(browsers))
+            runner.label_args = label_args[label]
+            profile = tempfile.mkdtemp(prefix="helium-bench-")
+            try:
+                list(runner.memory(browsers[label], profile, early=0, late=0))
+            finally:
+                remove_profile(profile)
         for iteration in range(1, options.iterations + 1):
             # Alternate the order so drift and cache effects do not favour one.
             order = list(browsers)
@@ -645,6 +693,7 @@ def run(options, backend):
         write_results(output, result)
     print_table(result)
     print(f"\nResults: {output}")
+    return result
 
 
 def print_table(result):
@@ -703,10 +752,12 @@ def parser():
     r.add_argument("--tabs", type=positive, nargs="+", default=[5, 10, 20])
     r.add_argument("--memory-tabs", type=positive, default=10,
                    help="tabs in the memory scenario; above 5 exercises frame eviction")
+    r.add_argument("--warmup", action="store_true",
+                   help="memory scenario: run one discarded session first")
     r.add_argument("--early", type=float, default=60,
-                   help="memory scenario: seconds idle before the first sample")
-    r.add_argument("--late", type=float, default=360,
-                   help="memory scenario: seconds idle before the second sample")
+                   help="memory scenario: seconds of use before the first sample")
+    r.add_argument("--late", type=float, default=330,
+                   help="memory scenario: seconds of use before the second sample")
     r.add_argument("--settle", type=float, default=30,
                    help="seconds from the last page load to idle and tab memory, and before "
                         "load tests")
@@ -738,7 +789,7 @@ def main(argv=None, backend=None):
         if sys.platform != "win32":
             sys.exit("'run' requires Windows")
         import winproc as backend
-    run(options, backend)
+    return run(options, backend)
 
 
 if __name__ == "__main__":

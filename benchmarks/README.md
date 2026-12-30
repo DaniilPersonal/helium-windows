@@ -61,23 +61,31 @@ With the default pages this takes roughly an hour. `--pages` selects others.
 
 ## Memory flags
 
-Tests each proposed flag on one build, alone and together. Flags are launch switches, so any Chromium 159 build works and nothing is compiled.
+Tests flags on one build during a simulated browsing session. Flags are launch switches, so any Chromium 159 build works and nothing is compiled.
 
-Screen first: one run per variant except `spare`, about 45 minutes (estimated).
+Screen first, about 45 minutes (estimated):
 
 ```powershell
 python benchmarks\flags.py C:\bench\fork\chrome.exe
 ```
 
-One run has no spread, so it only shortlists. Validate promising variants with five runs each (about 100 minutes for two plus the baseline):
+Or screen in two groups, about 25 minutes (estimated), with the same measurement intervals:
+
+```powershell
+python benchmarks\flags.py C:\bench\fork\chrome.exe --short
+```
+
+`gpu` is `webgl`, `driver` and `frames`; `renderer` is `tiles` and `heap`. Screen the members of a shortlisted group with `--variants`. A group can hide a saving if one of its flags offsets another.
+
+The full screen runs a discarded warm-up, `baseline`, each single flag except `spare`, then `control` (a second baseline). It ends with a verdict per flag: `shortlist` if any `memory_late_*` total falls below the mean of the two baselines by more than their difference (at least 10 MiB) and neither tab switching nor scrolling is over 20% slower. One run only shortlists. Validate with five runs each (about 100 minutes for two plus the baseline):
 
 ```powershell
 python benchmarks\flags.py C:\bench\fork\chrome.exe --validate webgl tiles
 ```
 
-To check that the script works, add `--early 10 --late 30` (about 10 minutes). Do not judge flags from it: tile and frame reclaim take five minutes.
+To check that the script works, add `--early 10 --late 30`. Do not judge flags from it: tile and frame reclaim wait five minutes.
 
-Keep the machine alone and the browser window uncovered. Each run opens `--memory-tabs` (10) pages with WebGL, long content and JavaScript data, waits, then returns to every tab.
+Leave the machine alone and the browser window uncovered. Each run loads `--memory-tabs` (10) tabs, two each of an article, image feed, WebGL map, canvas dashboard and script-heavy app, and reads each once. It then alternates between an article and an app tab while the rest wait, and finally returns to the waiting tabs.
 
 | Variant | Flag |
 | --- | --- |
@@ -85,20 +93,20 @@ Keep the machine alone and the browser window uncovered. Each run opens `--memor
 | `tiles` | `ReclaimPrepaintTilesWhenIdle` |
 | `frames` | disables `ScalableFrameEviction` |
 | `driver` | `ANGLETrimMemoryOnIdle` |
-| `spare` | `KillSpareRenderOnMemoryPressure` |
 | `heap` | `--js-flags=--memory-reducer-limit-based` |
-| `all` | all of the above |
+| `spare` | `KillSpareRenderOnMemoryPressure` (not screened) |
+| `all` | all of the above (not screened) |
 
 | Metric | Meaning |
 | --- | --- |
-| `memory_early_*`, `memory_late_*` | Memory `--early` (60) and `--late` (360) seconds after the last tab loaded. |
+| `memory_early_*`, `memory_late_*` | Memory after `--early` (60) and `--late` (330) seconds of use. |
 | `*_gpu_dedicated`, `*_gpu_shared` | GPU memory of the process tree, as in Task Manager. |
-| `memory_background_cpu` | CPU between the two samples. |
-| `memory_tab_switch_*` | Time from switching to a tab until its second frame. |
+| `memory_session_cpu` | CPU between the two samples. |
+| `memory_tab_switch_*` | Time from switching to a waiting tab until its second frame. |
 | `memory_scroll_frame_p95` | 95th percentile frame interval while scrolling. It does not detect blank areas, so also scroll by hand. |
-| `memory_webgl_tabs` | Below the tab count, the WebGL results do not apply. |
+| `memory_webgl_tabs` | WebGL tabs, 2 expected. At 0, the WebGL results do not apply. |
 
-Adopt a flag only after validation, if `memory_late_*` falls by more than the run-to-run spread (`stdev`) without slower switching or scrolling. `spare` acts only when Windows reports memory pressure, so expect no difference on a machine with free RAM. The pages are synthetic: confirm a winner with your own tabs.
+Adopt a flag only after validation, if `memory_late_*` falls by more than the run-to-run spread (`stdev`) without slower switching or scrolling. `spare` acts only when Windows reports memory pressure. The pages are generated and play no video: confirm a winner with your own tabs.
 
 ## Before measuring
 

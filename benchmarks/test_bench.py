@@ -79,7 +79,7 @@ class Tests(unittest.TestCase):
         self.assertIsNone(bench.gpu_memory("", {1}))
 
     def test_flag_variants_merge_features_into_one_switch(self):
-        args = flags.arguments("chrome.exe", list(flags.VARIANTS), [])
+        args = flags.arguments("chrome.exe", list(flags.VARIANTS), [], 5)
         options = bench.parser().parse_args(args)
         self.assertEqual(options.browser[0][0], "baseline")
         combined = [a for label, a in options.browser_arg_for if label == "all"]
@@ -90,22 +90,48 @@ class Tests(unittest.TestCase):
             merged = next(a for a in combined if a.startswith(name + "="))
             self.assertLessEqual(set(value.split(",")),
                                  set(merged.split("=", 1)[1].split(",")), label)
-        self.assertEqual(options.iterations, 1)
+        self.assertEqual(options.iterations, 5)
 
     def test_flag_screening_is_one_run_and_validation_is_five(self):
         def parse(*argv):
             with mock.patch.object(bench, "main") as run:
+                run.return_value = None
                 flags.main(["chrome.exe", *argv])
             options = bench.parser().parse_args(run.call_args.args[0])
             return options.iterations, [label for label, _ in options.browser]
 
-        self.assertEqual(parse(), (1, flags.QUICK))
+        self.assertEqual(parse(), (1, [*flags.QUICK, "control"]))
         self.assertNotIn("spare", flags.QUICK)
+        self.assertNotIn("all", flags.QUICK)
         self.assertEqual(parse("--validate", "tiles"), (5, ["baseline", "tiles"]))
-        self.assertEqual(parse("--iterations", "3"), (3, flags.QUICK))
+        self.assertEqual(parse("--iterations", "3"), (3, [*flags.QUICK, "control"]))
+
+    def test_short_screen_groups_every_screened_flag(self):
+        def switches(labels):
+            return {v for label in labels for a in flags.VARIANTS[label]
+                    for v in a.split("=", 1)[1].split(",")}
+
+        self.assertEqual(switches(flags.SHORT), switches(flags.QUICK))
+        with mock.patch.object(bench, "main", return_value=None) as run:
+            flags.main(["chrome.exe", "--short"])
+        options = bench.parser().parse_args(run.call_args.args[0])
+        self.assertEqual([label for label, _ in options.browser],
+                         ["baseline", "gpu", "renderer", "control"])
+        self.assertEqual((options.early, options.late), (60, 330))
 
     def test_memory_page_keeps_existing_workload_hash(self):
-        self.assertNotIn("/mixed", pages.ROUTES)
+        self.assertNotIn("/session", pages.ROUTES)
+
+    def test_screening_shortlists_savings_beyond_noise_without_slowdown(self):
+        def rows(label, memory, switch=100):
+            return [{"browser": label, "metric": m, "median": v} for m, v in (
+                (flags.MEMORY[0], memory), ("memory_tab_switch_max", switch),
+                ("memory_scroll_frame_p95", 17))]
+
+        summary = (rows("baseline", 700) + rows("control", 720) + rows("good", 650)
+                   + rows("noise", 695) + rows("slow", 650, 200))
+        self.assertEqual({k: v[0] for k, v in flags.verdicts(summary).items()},
+                         {"good": "shortlist", "noise": "no saving", "slow": "slower"})
 
     def test_compare_rejects_older_schema(self):
         old, new = result("stock", 100), result("fork", 80)

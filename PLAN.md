@@ -13,7 +13,7 @@ The tool is in [benchmarks](benchmarks/README.md), with Windows commands and met
 - [x] First Windows run: startup and idle passed; the first multi-tab page (a `.test` name mapped with `--host-resolver-rules`) never loaded. The cause is unconfirmed because it does not reproduce on Linux. Tabs now use one loopback IP each, with navigation diagnostics on failure. A later Windows smoke test passed.
 - [x] Windows smoke test passes. Confirm non-zero `idle_cpu` and `private_bytes` in its results.
 - [x] Windows validation passed (reported 2026-12-27): all five benchmark iterations completed, and Module 2.1 is approved. Tab readiness polls a completion flag over DevTools. Tool commit: `2b62616`. The tested browser version and commit were not recorded here.
-- [ ] Review paint and memory in the Windows `schema` 2 results. Fixed: first contentful paint was read before the browser published it, and idle memory was read later than tab memory. The Windows gap (idle 694 MiB, five tabs 394 MiB private working set) is not yet explained. On Linux, idle renderer memory fell from about 415 to 76 MiB between 6 and 44 seconds, so compare `idle_*`, `idle_late_*` and the per-process-type metrics.
+- [x] Paint and memory reviewed in Windows `schema` 2 results: paint was reported, all tabs painted, and the earlier idle versus five-tab gap is gone (237 and 360 MiB private working set, stock).
 - [ ] Record stock and fork baselines, including cold starts after reboot. Needs the fork build from step 2.
 
 ## Module 2.2: WebUI code cache (x64)
@@ -33,12 +33,32 @@ Chromium 159.0.8154.112. Included in the build candidate.
 - [ ] Check how well the profile matches the code. The build suppresses mismatch warnings.
 - [ ] Performance validation: compare the build with the Module 2.1 baselines.
 
+## Stock and fork results
+
+Windows 11, i7-1360P, Iris Xe, 16 GB, five iterations, harness `2b62616`, Chromium 159.0.8154.112. Stock ran 2026-12-27, fork 2026-12-30. The fork file records no commit; it is assumed to be the first x64 build.
+
+| Private working set, MiB (median) | Stock | Fork |
+| --- | --- | --- |
+| Idle | 237 | 242 |
+| 5 tabs | 360 | 364 |
+| 10 tabs | 495 | 490 |
+| 20 tabs | 729 | 729 |
+| GPU process, 20 tabs | 162 | 166 |
+| Renderers, 20 tabs | 502 | 496 |
+
+- No memory saving. GPU process is about 4 MiB higher in the fork at idle and 20 tabs (cause unknown).
+- Warm startup 521 and 547 ms; the ranges overlap.
+- The first iteration of both runs loaded 5 and 10 tabs more slowly and used 55 to 90 MiB more (cause unknown).
+- The runs were days apart, not interleaved.
+
 ## Module 4.1: memory flags
 
-- [x] Six flag names and defaults checked in Chromium 159.0.8154.112 source.
-- [x] One-command [flag test](benchmarks/README.md#memory-flags): one-run screening, five-run validation of shortlisted variants. Full path run on Linux headless with a stand-in process tracker (`baseline` and `all`). Unit tests passed.
-- [ ] Screen and validate on Windows. It works with any Chromium 159 build, so it needs no compile. GPU counters are untested on Windows.
-- [ ] Decide which flags to adopt as defaults.
+- [x] Six flag names and defaults checked in Chromium 159.0.8154.112 source. Tile and frame reclaim delays are five minutes.
+- [x] [Screening test](benchmarks/README.md#memory-flags) rebuilt as a browsing session, with a discarded warm-up, a second baseline and automatic verdicts. Optional `--short` mode screens GPU and renderer groups. Branch `memory-screen-2`.
+- [x] 16 unit tests passed. One five-tab session completed on Linux headless with a stand-in process tracker.
+- [ ] Complete a full ten-tab run. The Linux attempt ran out of memory on a 3.8 GiB host.
+- [ ] Screen on Windows, then validate shortlisted flags. No compile needed. GPU counters are untested.
+- [ ] Decide which flags to adopt as defaults. None are enabled.
 
 ## Module 5.1: CPU, startup and background review
 
