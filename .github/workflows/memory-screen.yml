@@ -1,13 +1,14 @@
 name: Screen memory flags
 
 # Manual only: dispatch it, or push a tag memory-screen/MODE-N, where MODE is
-# smoke, short or full. Uses a free standard runner and an existing build.
+# smoke, short, full or features. Uses a free standard runner and an existing
+# build.
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [smoke, short, full]
+        options: [smoke, short, full, features]
         default: full
       build-run:
         description: 'Run ID holding helium-x86_64-unsigned'
@@ -58,12 +59,31 @@ jobs:
           $size = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
           "DISPLAY_SIZE=$($size.Width)x$($size.Height)" >> $env:GITHUB_ENV
       - name: Screen
+        id: screen
         shell: pwsh
         env:
           MODE: ${{ inputs.mode || '' }}
         run: |
           $mode = $env:MODE
           if (-not $mode) { $mode = ($env:GITHUB_REF_NAME -split '/')[-1] -replace '-.*' }
+          # D3D11 as on the laptop. Without a GPU it runs on Microsoft's software
+          # adapter, which the blocklist would otherwise reject.
+          $browser = '--use-angle=d3d11', '--ignore-gpu-blocklist',
+            '--window-size=2560,1440', '--disable-backgrounding-occluded-windows'
+          $common = @($browser | ForEach-Object { "--browser-arg=$_" })
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          if ($mode -eq 'features') {
+            # Startup features that Chromium 159 only enables through field
+            # trials. `control` repeats `off` to show the run-to-run spread.
+            $features = 'DeferredDownloadHistoryLoading,DeferHistoryBackendInit,' +
+              'DeferSessionStorageScavengingOnStartup,DeferSpellcheckInitialization,' +
+              'LazyKeyedServiceInstantiation,GpuInitOptimization,SendGPUChannelEarly'
+            python benchmarks/bench.py run --browser "off=$env:BROWSER" `
+              --browser "on=$env:BROWSER" --browser "control=$env:BROWSER" `
+              --browser-arg-for "on=--enable-features=$features" `
+              --scenarios startup idle --iterations 7 @common --output results
+            exit $LASTEXITCODE
+          }
           $extra = @(switch ($mode) {
             # Checks that the path works; too short to judge any flag.
             'smoke' { '--variants', 'webgl', '--early', '10', '--late', '30' }
@@ -71,14 +91,9 @@ jobs:
             'full' { }
             default { throw "unknown mode: $mode" }
           })
-          # D3D11 as on the laptop. Without a GPU it runs on Microsoft's software
-          # adapter, which the blocklist would otherwise reject.
-          $browser = '--use-angle=d3d11', '--ignore-gpu-blocklist',
-            '--window-size=2560,1440', '--disable-backgrounding-occluded-windows'
-          python benchmarks/flags.py $env:BROWSER @extra `
-            @($browser | ForEach-Object { "--browser-arg=$_" }) --output results
+          python benchmarks/flags.py $env:BROWSER @extra @common --output results
       - name: Report
-        if: always()
+        if: always() && steps.screen.outputs.mode != 'features'
         shell: pwsh
         run: |
           if (Test-Path results/results.json) {
