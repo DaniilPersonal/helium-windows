@@ -39,9 +39,11 @@ for group, members in zip(SHORT, (("webgl", "driver", "frames"), ("tiles", "heap
 CONTROL = "control"
 # Smallest saving worth five-run validation, in MiB.
 FLOOR = 10
-MEMORY = ["memory_late_private_working_set", "memory_late_private_bytes",
-          "memory_late_renderer_private_working_set",
-          "memory_late_gpu_private_working_set", "memory_late_gpu_shared"]
+# Renderer process memory depends little on the GPU. The rest does.
+RENDERER = ["memory_late_renderer_private_working_set",
+            "memory_late_renderer_private_bytes"]
+GPU = ["memory_late_private_working_set", "memory_late_private_bytes",
+       "memory_late_gpu_private_working_set", "memory_late_gpu_shared"]
 SPEED = ["memory_tab_switch_max", "memory_scroll_frame_p95"]
 
 
@@ -62,28 +64,31 @@ def arguments(exe, variants, extra, iterations=1):
 def verdicts(summary):
     """Compare each screened variant with the mean of the two baseline runs.
 
-    Returns {label: (verdict, {metric: change})}. A variant is shortlisted if a
-    memory metric falls by more than the noise and neither speed metric is over
-    20% worse than the slower baseline.
+    Returns {label: {"renderer": saves, "gpu": saves, "slower": bool,
+    "changes": {metric: MiB}}}. A group saves if one of its metrics falls by more
+    than the noise. Slower means a speed metric is over 20% worse than the slower
+    baseline.
     """
     values = {(r["browser"], r["metric"]): r["median"] for r in summary}
     result = {}
     for label in dict.fromkeys(r["browser"] for r in summary):
         if label in ("baseline", CONTROL):
             continue
-        changes, saves = {}, False
-        for metric in MEMORY:
+        row = {"renderer": False, "gpu": False, "slower": False, "changes": {}}
+        for group, metrics in (("renderer", RENDERER), ("gpu", GPU)):
+            for metric in metrics:
+                base = [values.get((b, metric)) for b in ("baseline", CONTROL)]
+                value = values.get((label, metric))
+                if None in base or value is None:
+                    continue
+                change = row["changes"][metric] = value - sum(base) / 2
+                row[group] |= -change > max(abs(base[0] - base[1]), FLOOR)
+        for metric in SPEED:
             base = [values.get((b, metric)) for b in ("baseline", CONTROL)]
             value = values.get((label, metric))
-            if None in base or value is None:
-                continue
-            changes[metric] = value - sum(base) / 2
-            saves |= -changes[metric] > max(abs(base[0] - base[1]), FLOOR)
-        slower = any(
-            values[label, m] > 1.2 * max(values["baseline", m], values[CONTROL, m])
-            for m in SPEED)
-        verdict = "no saving" if not saves else "slower" if slower else "shortlist"
-        result[label] = verdict, changes
+            if None not in base and value is not None:
+                row["slower"] |= value > 1.2 * max(base)
+        result[label] = row
     return result
 
 
@@ -105,9 +110,13 @@ def main(argv=None):
                                   extra, 5 if options.validate else 1))
     if result and not options.validate and "--iterations" not in extra:
         print("\nScreening verdict (change from mean baseline, MiB):")
-        for label, (verdict, changes) in verdicts(result["summary"]).items():
-            print(f"{label:8} {verdict:10}" + "".join(
-                f" {m.removeprefix('memory_late_')} {v:+.0f}" for m, v in changes.items()))
+        for label, row in verdicts(result["summary"]).items():
+            saved = [name for name in ("renderer", "gpu") if row[name]]
+            verdict = ("no saving" if not saved else
+                       "slower" if row["slower"] else "shortlist")
+            print(f"{label:8} {verdict:10} {'+'.join(saved):12}" + "".join(
+                f" {m.removeprefix('memory_late_')} {v:+.0f}"
+                for m, v in row["changes"].items()))
 
 
 if __name__ == "__main__":

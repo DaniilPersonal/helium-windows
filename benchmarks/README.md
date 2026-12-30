@@ -108,6 +108,12 @@ Leave the machine alone and the browser window uncovered. Each run loads `--memo
 
 Adopt a flag only after validation, if `memory_late_*` falls by more than the run-to-run spread (`stdev`) without slower switching or scrolling. `spare` acts only when Windows reports memory pressure. The pages are generated and play no video: confirm a winner with your own tabs.
 
+### On a GitHub-hosted runner
+
+[memory-screen.yml](../.github/workflows/memory-screen.yml) screens an existing build artifact on a free `windows-2025` runner. It compiles nothing. Push a tag `memory-screen/smoke-1`, `memory-screen/short-1` or `memory-screen/full-1` (new number each time). Once the workflow is on `main`, it can also be dispatched. The job summary compares hardware and verdicts; `memory-screen-results` holds the raw files.
+
+The runner has no GPU and runs Windows Server, so only renderer memory is a usable result. GPU memory and speed are indicative. Confirm every shortlisted flag on the laptop.
+
 ## Before measuring
 
 - Plug in, pick one power plan, close other apps, and pause Windows Update and antivirus scans.

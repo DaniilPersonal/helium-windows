@@ -341,6 +341,12 @@ class Run:
             tabs = [found[o] for o in octets]
             if len(tabs) != count:
                 raise CDPError(f"found {len(tabs)} of {count} tabs")
+            with self.front(cdp, tabs[0]) as session:
+                view = cdp.evaluate("[innerWidth, innerHeight, devicePixelRatio]",
+                                    session)
+            yield "memory_viewport_width", view[0], "px"
+            yield "memory_viewport_height", view[1], "px"
+            yield "memory_device_scale", view[2], "x"
             # Read every tab once, so each has drawn frames and tiles to reclaim.
             webgl = 0
             for target in tabs:
@@ -450,10 +456,7 @@ class Run:
                    latency[math.ceil(len(latency) * 0.95) - 1], "ms")
             yield ("script_workload",
                    cdp.evaluate("scriptWorkload().ms", session, 180), "ms")
-            info = cdp.call("SystemInfo.getInfo")
-            self.details[str(exe)] = {
-                "cdp": cdp.call("Browser.getVersion"),
-                "gpu": [d.get("deviceString") for d in info["gpu"]["devices"]]}
+            self.details[str(exe)] = browser_details(cdp)
             browser.quit()
         finally:
             browser.close()
@@ -500,14 +503,20 @@ class Run:
                 browser = self.launch(exe, profile, "about:blank")
                 try:
                     cdp = browser.connect()
-                    info = cdp.call("SystemInfo.getInfo")
-                    self.details[str(exe)] = {
-                        "cdp": cdp.call("Browser.getVersion"),
-                        "gpu": [d.get("deviceString") for d in info["gpu"]["devices"]]}
+                    self.details[str(exe)] = browser_details(cdp)
                     browser.quit()
                 finally:
                     browser.close()
         return self.details[str(exe)]
+
+
+def browser_details(cdp):
+    """Version, GPU devices and the graphics path the browser actually uses."""
+    gpu = cdp.call("SystemInfo.getInfo")["gpu"]
+    return {"cdp": cdp.call("Browser.getVersion"),
+            "gpu": [d.get("deviceString") for d in gpu["devices"]],
+            "gl_renderer": gpu.get("auxAttributes", {}).get("glRenderer"),
+            "gpu_features": gpu.get("featureStatus")}
 
 
 def gpu_memory(text, pids):

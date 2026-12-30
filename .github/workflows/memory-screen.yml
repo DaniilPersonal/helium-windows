@@ -1,0 +1,91 @@
+name: Screen memory flags
+
+# Manual only: dispatch it, or push a tag memory-screen/MODE-N, where MODE is
+# smoke, short or full. Uses a free standard runner and an existing build.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [smoke, short, full]
+        default: full
+      build-run:
+        description: 'Run ID holding helium-x86_64-unsigned'
+        default: '52668378715'
+  push:
+    tags: ['memory-screen/**']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  screen:
+    # There is no standard x64 Windows 11 runner; Server 2025 is the closest.
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v4
+        with:
+          name: helium-x86_64-unsigned
+          run-id: ${{ inputs.build-run || '52668378715' }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/build
+      - name: Extract the portable build
+        shell: pwsh
+        run: |
+          $zip = @(Get-ChildItem "$env:RUNNER_TEMP/build" -Recurse -Filter *.zip)
+          if ($zip.Count -ne 1) { throw "expected one portable ZIP, found $($zip.Count)" }
+          Expand-Archive $zip[0].FullName "$env:RUNNER_TEMP/browser"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP/browser" -Recurse -Filter chrome.exe |
+            Sort-Object { $_.FullName.Length } | Select-Object -First 1
+          if (-not $exe) { throw 'chrome.exe not found' }
+          "BROWSER=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Approximate the laptop display and power plan
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 2560 -Height 1440 -Force }
+          catch { Write-Warning "could not set 2560x1440: $_" }
+          powercfg /setactive SCHEME_BALANCED
+          Add-Type -AssemblyName System.Windows.Forms
+          $size = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          "DISPLAY_SIZE=$($size.Width)x$($size.Height)" >> $env:GITHUB_ENV
+      - name: Screen
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode || '' }}
+        run: |
+          $mode = $env:MODE
+          if (-not $mode) { $mode = ($env:GITHUB_REF_NAME -split '/')[-1] -replace '-.*' }
+          $extra = @(switch ($mode) {
+            # Checks that the path works; too short to judge any flag.
+            'smoke' { '--variants', 'webgl', '--early', '10', '--late', '30' }
+            'short' { '--short' }
+            'full' { }
+            default { throw "unknown mode: $mode" }
+          })
+          # D3D11 as on the laptop. Without a GPU it runs on Microsoft's software
+          # adapter, which the blocklist would otherwise reject.
+          $browser = '--use-angle=d3d11', '--ignore-gpu-blocklist',
+            '--window-size=2560,1440', '--disable-backgrounding-occluded-windows'
+          python benchmarks/flags.py $env:BROWSER @extra `
+            @($browser | ForEach-Object { "--browser-arg=$_" }) --output results
+      - name: Report
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path results/results.json) {
+            python benchmarks/report.py results/results.json --display $env:DISPLAY_SIZE |
+              Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory-screen-results
+          path: results
+          if-no-files-found: ignore
+          retention-days: 30

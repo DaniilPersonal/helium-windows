@@ -11,6 +11,7 @@ from unittest import mock
 import bench
 import flags
 import pages
+import report
 from cdp import CDPError
 
 
@@ -122,16 +123,31 @@ class Tests(unittest.TestCase):
     def test_memory_page_keeps_existing_workload_hash(self):
         self.assertNotIn("/session", pages.ROUTES)
 
-    def test_screening_shortlists_savings_beyond_noise_without_slowdown(self):
-        def rows(label, memory, switch=100):
+    def test_screening_separates_renderer_and_gpu_savings(self):
+        def rows(label, renderer, total, switch=100):
             return [{"browser": label, "metric": m, "median": v} for m, v in (
-                (flags.MEMORY[0], memory), ("memory_tab_switch_max", switch),
-                ("memory_scroll_frame_p95", 17))]
+                (flags.RENDERER[0], renderer), (flags.GPU[0], total),
+                ("memory_tab_switch_max", switch))]
 
-        summary = (rows("baseline", 700) + rows("control", 720) + rows("good", 650)
-                   + rows("noise", 695) + rows("slow", 650, 200))
-        self.assertEqual({k: v[0] for k, v in flags.verdicts(summary).items()},
-                         {"good": "shortlist", "noise": "no saving", "slow": "slower"})
+        summary = (rows("baseline", 500, 700) + rows("control", 520, 705)
+                   + rows("heap", 450, 700) + rows("webgl", 505, 650, 200))
+        found = {k: (v["renderer"], v["gpu"], v["slower"])
+                 for k, v in flags.verdicts(summary).items()}
+        self.assertEqual(found, {"heap": (True, False, False),
+                                 "webgl": (False, True, True)})
+
+    def test_report_marks_gpu_results_indicative_on_software_rendering(self):
+        rows = [{"browser": b, "metric": m, "median": v}
+                for b, v in (("baseline", 500), ("control", 505), ("heap", 450))
+                for m in (flags.RENDERER[0], flags.GPU[0])]
+        data = {"complete": True, "summary": rows,
+                "system": {"cpu": "EPYC", "logical_cpus": 4, "ram_bytes": 2**34},
+                "browsers": {"baseline": {"gl_renderer": "Microsoft Basic Render"}}}
+        text = report.report(data, "1024x768")
+        self.assertIn("software rendering", text)
+        self.assertIn("| heap | yes | saving (-52) | indicative: saving (-52) |", text)
+        data.update(complete=False, error="boom", summary=[])
+        self.assertIn("boom", report.report(data, "unknown"))
 
     def test_compare_rejects_older_schema(self):
         old, new = result("stock", 100), result("fork", 80)
