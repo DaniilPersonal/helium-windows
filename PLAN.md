@@ -29,7 +29,8 @@ Chromium 159.0.8154.112. Included in the build candidate.
 
 - [x] x64 release builds fail without a checksum-verified PGO profile. Another patch version on the same branch is accepted. ARM64 is unchanged. PGO and ThinLTO settings are unchanged.
 - [x] Browser commit `0b022bd0`, pinned by Windows commit `ade2ceb`. Unit tests and patch lint passed. The published `159.0.8154.112` profile was readable by the matching Chromium `llvm-profdata`.
-- [ ] Compilation (needs approval): build x64 and confirm the log names the profile and `args.gn` sets `pgo_data_path`. Check how well the profile matches the code, and confirm ThinLTO is active.
+- [x] Compiled: `args.gn` sets `pgo_data_path`, the log names the 159.0.8154.112 profile (SHA-256 `6e8b88c1…`), and `base` compiles with `-fprofile-use` and `-flto=thin`.
+- [ ] Check how well the profile matches the code. The build suppresses mismatch warnings.
 - [ ] Performance validation: compare the build with the Module 2.1 baselines.
 
 ## Module 4.1: memory flags
@@ -58,9 +59,10 @@ Branch `candidate/memory-1` in both repositories. Browser `d7719c05`: fork `main
   - Depot: the `depot-managed-runners` app covers all organisation repositories. `DEPOT_WINDOWS_RUNNER` is `depot-windows-2025-64` (64 vCPU, 256 GB RAM, 250 GB disk).
   - Estimate: 57 to 70 minutes, $15 to $18 at [$0.256/min](https://depot.dev/docs/github-actions/runner-types) list price, before any plan allowance. Based on four upstream x64 builds on this runner (2026-12-08 to 18). Build jobs time out after 90 minutes (about $23 at list price).
   - Unsigned, without auto-update (no WinSparkle variables). Artifacts and symbols expire after 4 days.
-- [ ] First x64 build (approved 2026-12-30, Depot Startup trial): [run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715), Windows `6ebc26dc`, browser `d7719c05`. Queued since 03:07 UTC; no Depot runner had started it after 11 minutes.
-- [ ] If still queued, check that the Depot trial is active and that the GitHub organisation's runner group allows public repositories. Neither is readable with the current token.
-- [ ] After the build: confirm the PGO and ThinLTO check, download `helium-x86_64-unsigned` (expires after 4 days), complete the Module 2.2 and 3.1 checks and benchmark against stock. No automatic retry.
+- [x] First x64 build (2026-12-30, Windows `6ebc26dc`, browser `d7719c05`): [run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715) passed in one 68-minute job, no retry (about $17.50 at list price; Depot billing not checked).
+  - The job queued until the organisation's runner group was opened to public repositories.
+  - [`helium-x86_64-unsigned`](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715/artifacts/18210523031) (installer, mini installer, portable ZIP) and symbols expire 2027-01-03. Not run on Windows yet.
+- [ ] Smoke-test on Windows, complete the Module 2.2 checks and benchmark against stock.
 
 ### Changes newer than stock
 
