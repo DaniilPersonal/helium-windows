@@ -55,9 +55,13 @@ Windows 11, i7-1360P, Iris Xe, 16 GB, five iterations, harness `2b62616`, Chromi
 
 - [x] Six flag names and defaults checked in Chromium 159.0.8154.112 source. Tile and frame reclaim delays are five minutes.
 - [x] [Screening test](benchmarks/README.md#memory-flags) rebuilt as a browsing session, with a discarded warm-up, a second baseline and automatic verdicts. Optional `--short` mode screens GPU and renderer groups. Branch `memory-screen-2`.
-- [x] 16 unit tests passed. One five-tab session completed on Linux headless with a stand-in process tracker.
-- [ ] Complete a full ten-tab run. The Linux attempt ran out of memory on a 3.8 GiB host.
-- [ ] Screen on Windows, then validate shortlisted flags. No compile needed. GPU counters are untested.
+- [x] [Hosted runner screen](benchmarks/README.md#on-a-github-hosted-runner) automated on free `windows-2025` (no compile). 17 unit tests passed.
+- [x] Full ten-tab screen, [run 52831526488](https://github.com/DaniilPersonal/helium-windows/actions/runs/52831526488): Windows `803a9c5`, build run 52668378715 (Windows `6ebc26dc`, browser `d7719c05`).
+  - Differences from the laptop: Server 2025 not Windows 11, 4 logical CPUs (EPYC) not 16 (i7-1360P), 1920x1080 not 2560x1440, software D3D11 not Iris Xe.
+  - Renderer (usable): baselines differ by 56 MiB (186 and 242 late private working set), so smaller effects are invisible. No flag showed a saving.
+  - `heap` used more: renderer private bytes about 230 MiB higher, early and late. De-prioritise.
+  - GPU-dependent (indicative): `webgl` lowered GPU process private bytes by about 120 MiB; its private working set was unchanged.
+- [ ] Validate `webgl` on the laptop with five runs, and recheck `tiles` there. GPU results cannot be settled on the runner.
 - [ ] Decide which flags to adopt as defaults. None are enabled.
 
 ## Module 5.1: CPU, startup and background review
