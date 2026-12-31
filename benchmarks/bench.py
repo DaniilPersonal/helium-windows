@@ -24,7 +24,7 @@ from cdp import CDP, CDPError
 
 SCENARIOS = ("startup", "idle", "tabs", "load")
 # Opt-in: browsing-session memory (see flags.py) and first open of internal pages.
-ALL_SCENARIOS = (*SCENARIOS, "memory", "webui")
+ALL_SCENARIOS = (*SCENARIOS, "memory", "webui", "newsite", "canvas")
 WEBUI_PAGES = ("settings", "history", "downloads", "extensions",
                "bookmarks-side-panel.top-chrome")
 # Bump when a metric changes meaning, so compare does not mix old and new runs.
@@ -43,6 +43,44 @@ TIMINGS_SCRIPT = """new Promise(done => {
   }).observe({type: 'paint', buffered: true});
   setTimeout(() => finish(null), 15000);
 })"""
+# Canvas noise must give a pixel the same value however much is read around it.
+# Compares many sub-rectangle reads with one full read, which takes another path.
+CANVAS_SCRIPT = """(() => {
+  const w = 64, h = 48;
+  let seed = 1, reads = 0, mismatches = 0, noised = 0, formats = 0;
+  const random = n => (seed = seed * 48271 % 2147483647) % n;
+  const rects = [[0, 0, w, h], [1, 1, 1, 1], [5, 7, 20, 11], [0, 0, 10, 10],
+                 [w - 3, h - 3, 3, 3], [-2, -2, 8, 8], [10, 0, 5, h]];
+  while (rects.length < 200)
+    rects.push([random(w) - 2, random(h) - 2, 1 + random(20), 1 + random(20)]);
+  for (const willReadFrequently of [false, true]) {
+    for (const pixelFormat of ['rgba-unorm8', 'rgba-float16']) {
+      const canvas = Object.assign(document.createElement('canvas'),
+                                   {width: w, height: h});
+      const context = canvas.getContext('2d', {willReadFrequently});
+      const written = context.createImageData(w, h);
+      written.data.forEach((_, i) =>
+        written.data[i] = i % 4 == 3 ? 255 : 40 + random(176));
+      context.putImageData(written, 0, 0);
+      const full = context.getImageData(0, 0, w, h, {pixelFormat}).data;
+      if (pixelFormat == 'rgba-unorm8')
+        noised += full.filter((v, i) => v != written.data[i]).length;
+      else if (full.BYTES_PER_ELEMENT == 1)
+        continue;  // the format is not supported
+      formats++;
+      for (const [x, y, rw, rh] of rects) {
+        const part = context.getImageData(x, y, rw, rh, {pixelFormat}).data;
+        reads++;
+        mismatches += part.some((v, i) => {
+          const px = x + (i >> 2) % rw, py = y + Math.floor((i >> 2) / rw);
+          const inside = px >= 0 && py >= 0 && px < w && py < h;
+          return v !== (inside ? full[(py * w + px) * 4 + i % 4] : 0);
+        });
+      }
+    }
+  }
+  return {reads, mismatches, noised, formats};
+})()"""
 # Identical for every browser under test.
 BROWSER_ARGS = [
     "--no-first-run", "--no-default-browser-check", "--remote-debugging-port=0",
@@ -413,7 +451,24 @@ class Run:
         for key, value in totals.items():
             yield f"{prefix}_gpu_{key}", value / 2**20, "MiB"
 
-    def load(self, exe, profile):
+    def canvas(self, exe, profile):
+        token, url = self.new_url("/start")
+        browser = self.launch(exe, profile, url)
+        try:
+            cdp = browser.connect()
+            self.await_page(browser, token, url)
+            result = cdp.evaluate(CANVAS_SCRIPT, browser.session(f"id={token}"))
+            for key in ("formats", "reads", "mismatches", "noised"):
+                yield f"canvas_{key}", result[key], "count"
+            browser.quit()
+        finally:
+            browser.close()
+
+    def newsite(self, exe, profile):
+        """Like load, but every navigation goes to a site not yet visited."""
+        yield from self.load(exe, profile, "newsite", new_sites=True)
+
+    def load(self, exe, profile, name="page", new_sites=False):
         token, url = self.new_url("/start")
         browser = self.launch(exe, profile, url)
         try:
@@ -424,22 +479,29 @@ class Run:
             cdp.call("Network.setCacheDisabled", {"cacheDisabled": True}, session)
             time.sleep(self.options.settle)
             timings = []
-            for _ in range(self.options.navigations):
-                token, url = self.new_url("/load")
+            for index in range(self.options.navigations):
+                # One loopback address per navigation makes each a new site.
+                if new_sites:
+                    time.sleep(2)  # as a user would, giving a spare time to start
+                token, url = self.new_url(
+                    "/load", f"127.0.0.{index + 2}" if new_sites else "127.0.0.1")
                 self.navigate(browser, session, url)
                 self.await_page(browser, token, url)
                 timings.append(cdp.evaluate(TIMINGS_SCRIPT, session))
-            for key, name in (("dcl", "page_dom_content_loaded"),
-                              ("load", "page_load"),
-                              ("fcp", "page_first_contentful_paint")):
+            for key, metric in (("dcl", "dom_content_loaded"),
+                                ("load", "load"),
+                                ("fcp", "first_contentful_paint")):
                 values = [t[key] for t in timings if t.get(key) is not None]
                 if values:
-                    yield name, statistics.median(values), "ms"
+                    yield f"{name}_{metric}", statistics.median(values), "ms"
                 if len(values) < len(timings):
                     states = sorted({t["visibility"] for t in timings})
-                    print(f"warning: {name} missing from {len(timings) - len(values)}"
+                    print(f"warning: {name}_{metric} missing from {len(timings) - len(values)}"
                           f" of {len(timings)} navigations (tab {', '.join(states)})",
                           file=sys.stderr)
+            if new_sites:
+                browser.quit()
+                return
             point = cdp.evaluate(
                 "(r => ({x: r.x + r.width / 2, y: r.y + r.height / 2}))"
                 "(document.getElementById('b').getBoundingClientRect())", session)

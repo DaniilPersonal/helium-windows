@@ -1,14 +1,13 @@
 name: Screen memory flags
 
 # Manual only: dispatch it, or push a tag memory-screen/MODE-N, where MODE is
-# smoke, short, full or features. Uses a free standard runner and an existing
-# build.
+# one of the options below. Uses a free standard runner and an existing build.
 on:
   workflow_dispatch:
     inputs:
       mode:
         type: choice
-        options: [smoke, short, full, features]
+        options: [smoke, short, full, features, f1, f2, f3, f4, spare, webgl, canvas]
         default: full
       build-run:
         description: 'Run ID holding helium-x86_64-unsigned'
@@ -72,16 +71,40 @@ jobs:
             '--window-size=2560,1440', '--disable-backgrounding-occluded-windows'
           $common = @($browser | ForEach-Object { "--browser-arg=$_" })
           "mode=$mode" >> $env:GITHUB_OUTPUT
+          # Startup features that Chromium 159 only enables through field
+          # trials. f1 to f4 test them one at a time.
+          $features = 'DeferredDownloadHistoryLoading', 'DeferHistoryBackendInit',
+            'DeferSessionStorageScavengingOnStartup', 'DeferSpellcheckInitialization',
+            'LazyKeyedServiceInstantiation', 'GpuInitOptimization', 'SendGPUChannelEarly'
+          $groups = @{ f1 = 0, 1; f2 = 2, 3; f3 = 4, 5; f4 = , 6 }
+          # Each comparison is off, one or two changes, and off again (`control`)
+          # to show the run-to-run spread.
+          $arms = [ordered]@{}
           if ($mode -eq 'features') {
-            # Startup features that Chromium 159 only enables through field
-            # trials. `control` repeats `off` to show the run-to-run spread.
-            $features = 'DeferredDownloadHistoryLoading,DeferHistoryBackendInit,' +
-              'DeferSessionStorageScavengingOnStartup,DeferSpellcheckInitialization,' +
-              'LazyKeyedServiceInstantiation,GpuInitOptimization,SendGPUChannelEarly'
-            python benchmarks/bench.py run --browser "off=$env:BROWSER" `
-              --browser "on=$env:BROWSER" --browser "control=$env:BROWSER" `
-              --browser-arg-for "on=--enable-features=$features" `
-              --scenarios startup idle --iterations 7 @common --output results
+            $arms.on = "--enable-features=$($features -join ',')"
+            $scenarios = 'startup', 'idle'
+          } elseif ($groups.ContainsKey($mode)) {
+            foreach ($i in $groups[$mode]) {
+              $arms[$features[$i]] = "--enable-features=$($features[$i])"
+            }
+            $scenarios = , 'idle'
+          } elseif ($mode -eq 'spare') {
+            $arms.nospare = '--disable-features=SpareRendererForSitePerProcess'
+            $scenarios = 'idle', 'newsite'
+          }
+          if ($arms.Count) {
+            $labels = @('off') + @($arms.Keys) + 'control'
+            $run = @($labels | ForEach-Object { "--browser=$_=$env:BROWSER" })
+            $run += @($arms.Keys | ForEach-Object { "--browser-arg-for=$_=$($arms[$_])" })
+            python benchmarks/bench.py run @run --scenarios @scenarios `
+              --iterations 10 @common --output results
+            exit $LASTEXITCODE
+          }
+          if ($mode -eq 'canvas') {
+            python benchmarks/bench.py run "--browser=build=$env:BROWSER" `
+              --scenarios canvas --iterations 3 @common --output results
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            python -c "import json,sys; s={r['metric']:r for r in json.load(open('results/results.json'))['summary']}; print({k:(r['min'],r['max']) for k,r in s.items()}); sys.exit(s['canvas_mismatches']['max']>0 or s['canvas_noised']['min']==0)"
             exit $LASTEXITCODE
           }
           $extra = @(switch ($mode) {
@@ -89,11 +112,12 @@ jobs:
             'smoke' { '--variants', 'webgl', '--early', '10', '--late', '30' }
             'short' { '--short' }
             'full' { }
+            'webgl' { '--validate', 'webgl' }
             default { throw "unknown mode: $mode" }
           })
           python benchmarks/flags.py $env:BROWSER @extra @common --output results
       - name: Report
-        if: always() && steps.screen.outputs.mode != 'features'
+        if: always() && contains(fromJSON('["smoke","short","full"]'), steps.screen.outputs.mode)
         shell: pwsh
         run: |
           if (Test-Path results/results.json) {

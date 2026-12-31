@@ -112,7 +112,7 @@ Adopt a flag only after validation, if `memory_late_*` falls by more than the ru
 
 [memory-screen.yml](../.github/workflows/memory-screen.yml) screens an existing build artifact on a free `windows-2025` runner. It compiles nothing. Push a tag `memory-screen/smoke-1`, `memory-screen/short-1` or `memory-screen/full-1` (new number each time). Once the workflow is on `main`, it can also be dispatched. The job summary compares hardware and verdicts; `memory-screen-results` holds the raw files.
 
-A `memory-screen/features-N` tag instead compares startup and idle memory with Chromium's trial-only startup features off and on. The feature list is in the workflow.
+Other tags compare the same build with and without a change, using the switches in the workflow: `features-N` (trial-only startup features together), `f1-N` to `f4-N` (one at a time) and `spare-N` (no spare renderer). `webgl-N` runs five-run validation of that flag. `canvas-N` checks that canvas noise is the same for partial and full reads.
 
 The runner has no GPU and runs Windows Server, so only renderer memory is a usable result. GPU memory and speed are indicative. Confirm every shortlisted flag on the laptop.
 
