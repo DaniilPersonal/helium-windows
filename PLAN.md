@@ -70,36 +70,94 @@ Windows 11, i7-1360P, Iris Xe, 16 GB, five iterations, harness `2b62616`, Chromi
 - [x] Bang catalogue releases unused capacity (browser `4d93112c`). Saving unmeasured, likely under a few MiB.
 - [ ] Needs a build and profile before changing: canvas double readback and extra noising buffer (output must stay byte-identical), loading bar animation, uBlock localisation at startup, per-trigger bang string copies.
 
-## Module 6.1: remaining opportunities (2026-12-31)
+## Module 7: roadmap reassessment (2026-12-31)
 
-Source review plus one hosted A/B run. No browser change met the bar of measured benefit or clearly safe.
+Replaces the 10 MiB minimum: adopt a saving of 2 MiB or more that is repeatable, low-risk and maintainable. Repeatable means two interleaved runs agree and each 95% interval excludes zero. Awaiting approval; nothing below is implemented.
 
-| Area | Finding |
+The harness still applies 10 MiB (`FLOOR` in `benchmarks/flags.py`). Iterations needed per arm for 2 MiB (estimate: 80% power, spread from 14 samples in [run 52865749514](https://github.com/DaniilPersonal/helium-windows/actions/runs/52865749514)):
+
+| Idle metric | Iterations |
 | --- | --- |
-| GPU and tab reclamation | Memory Saver and infinite tab freezing are already on. `webgl` still needs the laptop (Module 4.1). `InfiniteTabsFreezingOnMemoryPressure` is off and untested: the screen applies no memory pressure. |
-| Canvas and allocations | Extra readback and temporary buffers confirmed in source. Changing them risks different noise output and needs a build and pixel tests. Deferred. |
-| Background workers and services | At idle the only utility processes are network and storage. No change. |
-| Field trials, startup | Seven features off by default showed no clear gain (below). `WebGLMemoryExperiments` in Chromium's trial config matches the `webgl` flags. |
-| Extension overhead | Upstream's two extension fixes are already pinned. uBlock localisation at startup is unmeasured. |
-| Animations | Ripples are already off. The loading bar pulse repaints while a page loads; cost unmeasured. |
-| Unused features | AI features are already removed. Others need approval (below). |
+| Browser process private working set | under 5 |
+| GPU process | 26 |
+| Renderers | 46 |
+| Whole tree, late | 72 |
 
-[Startup feature run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52865749514): `windows-2025` runner, Windows `2b183cb`, build run 52668378715 (browser `d7719c05`), seven iterations. `control` repeats `off`.
+Ten-tab screens cannot resolve 2 MiB: two baselines differed by 57 MiB ([run 52831526488](https://github.com/DaniilPersonal/helium-windows/actions/runs/52831526488)).
 
-| Median | off | on | control |
-| --- | --- | --- | --- |
-| Fresh-profile startup, ms | 1400 | 1453 | 1411 |
-| Warm startup, ms | 439 | 412 | 407 |
-| Idle private working set, MiB | 210 | 210 | 208 |
-| Late idle private working set, MiB | 196 | 190 | 196 |
+Effort: S under a day, M one to three days, L longer. Benefits marked "est." are unmeasured.
 
-- Features: `DeferredDownloadHistoryLoading`, `DeferHistoryBackendInit`, `DeferSessionStorageScavengingOnStartup`, `DeferSpellcheckInitialization`, `LazyKeyedServiceInstantiation`, `GpuInitOptimization`, `SendGPUChannelEarly`.
-- The 6 MiB late-idle drop is below the 10 MiB floor. Not adopted.
+### Enablers (no product change)
 
-Needs approval, not changed:
+| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
+| --- | --- | --- | --- | --- | --- |
+| E1 Keep the test build | Expires 2027-01-03 (artifact API). Local copy on dev host | Hosted tests stay possible | S | Re-uploading publishes an unsigned build | Approve first |
+| E2 Measure 2 MiB | Not built. `FLOOR` is 10; table above | Makes every item below decidable | M | Hours of free runner time per comparison | Approve: parallel interleaved jobs, paired differences |
+| E3 Stock against fork | Days apart: fork +5 MiB idle, +4 MiB GPU (Stock and fork results) | Finds or clears a regression | S | None | Approve |
 
-- [ ] Stop the loading bar pulse after a few seconds (visible change).
-- [ ] Remove or disable Cast, WebXR or PDF ink annotation. Each loses a feature, and none has a measured cost.
+### Low implementation risk (default or flag change, reversible)
+
+| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
+| --- | --- | --- | --- | --- | --- |
+| L1 Startup features | Reopened. Late idle 190 MiB on, 196 off and control; one run (52865749514) | Up to 6 MiB; no clear startup gain | M | Off by default upstream; lazy services may expose ordering bugs | Test singly, adopt repeaters |
+| L2 `webgl` flags | Shortlisted. GPU private bytes 322 MiB against 443 and 449; working set unchanged; software GPU (52831526488) | Lower GPU commit | S | WebGL smoothness and correctness unchecked | Validate on laptop |
+| L3 `tiles` | Inconclusive. 458 MiB against 382 and 439, one run (52831526488) | Unknown | S | Blank areas when scrolling | Validate on laptop |
+| L4 `frames`, `driver` | Inconclusive. 476 and 409 MiB against 382 and 439, one run | Unknown | S | Slower tab return | Laptop, after L2 and L3 |
+| L5 Bang trigger strings | Deferred. Name and URL copied per trigger (source audit, `1e76334f`) | Unknown, may reach 2 MiB | S | Code change needs a build | Size the catalogue first |
+| L6 CPU features | `ThrottleRepeatedNoDamageFrames`, `SkipRedundantSendFrameChanged` off by default (159 source) | CPU, est. small | M | Frame or window glitches; harness barely measures this | Defer |
+
+### Medium implementation risk (behaviour or speed trade-off)
+
+| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
+| --- | --- | --- | --- | --- | --- |
+| M1 No spare renderer | New. `SpareRendererForSitePerProcess` on (159 source); three renderers at idle, one presumed spare | Est. over 2 MiB | S | Slower new-site navigation | Test memory and load time |
+| M2 Disable Cast | Reopened. `MediaRouter` on, discovery already delayed (159 source) | Unknown | S | Loses casting | Test; decide on result |
+| M3 Loading bar pulse | Deferred. Repeats with blur while loading (`location_bar_progress_view.cc`) | CPU and GPU during load | S | Visible change; needs a build | Trace first |
+| M4 Freeze tabs on memory pressure | `InfiniteTabsFreezingOnMemoryPressure` off (159 source) | Under pressure only | M | Background tabs stop working; no pressure test exists | Defer |
+| M5 uBlock localisation | Deferred. Synchronous at startup (`ublock-install-as-component.patch`) | Startup time, unknown | M | Extension startup order | Trace first |
+
+### High implementation risk (rendering, security or lost function)
+
+| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
+| --- | --- | --- | --- | --- | --- |
+| H1 Canvas single readback | Deferred. Second `readPixels` for interior rects (`canvas_noising_helper.cc`) | Faster small `getImageData` | L | Noise output must stay identical | Defer until pixel tests exist |
+| H2 Canvas temporary buffers | Deferred. `QuantizePixels` copies the pixels (same file) | About 32 MiB briefly for a 4K RGBA8 canvas | L | As H1 | Defer with H1 |
+| H3 Remove WebXR | Present: OpenXR on for Windows (159 source) | Package size; RAM est. near zero | M | Loses VR sites | Keep |
+| H4 Remove PDF drawing | Present: `enable_pdf_ink2` not overridden | Package size; RAM est. near zero | M | Loses annotation | Keep |
+| H5 Remove crash handler | Unlisted processes use 1.5 to 3 MiB (52865749514); identity unconfirmed | Est. up to 3 MiB | M | Loses crash reports | Keep |
+
+### Implemented, unvalidated
+
+| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
+| --- | --- | --- | --- | --- | --- |
+| V1 WebUI code cache | In first build (`c604726`) | Faster internal pages | S | Package size; memory effect unmeasured | Run `webui` and idle on/off |
+| V2 PGO and ThinLTO | Compiled (Module 3.1) | Speed | S | Mismatch warnings suppressed | Benchmark with E3 |
+| V3 Bang catalogue capacity | In first build (`4d93112c`) | Est. under a few MiB | S | None known | Keep |
+| V4 Upstream profiler and extension fixes | In first build (Build candidate) | Startup, extension CPU | S | None known | Keep |
+| V5 Settings code cache | Not cached (Module 2.2) | Faster Settings | L | Build patches, more memory or size | Defer until V1 |
+
+### Already in place: no action
+
+| Item | Evidence |
+| --- | --- |
+| Memory Saver, tab freezing | `memory-saving-by-default.patch`, `infinite-tab-freezing.patch` |
+| Deferred session restore | `lazy-session-restore.patch` |
+| No background mode after closing | `modify-default-prefs.patch` sets it off |
+| AI features and component extensions | `disable-ai.patch`, `remove-unused-ai-resources.patch` |
+| Hangouts extension | Built only with Google internal sources (159 `features.gni`) |
+| mDNS, service discovery, remoting, reporting, Safe Browsing | `flags.gn`; discovery follows mDNS |
+| Preloading, ripples | `disable-page-preloading.patch`, `disable-ink-ripple-effect.patch` |
+| Idle utility processes | Only network and storage (52865749514) |
+| Push and sync idle work | Module 5.1 source review |
+
+### Rejected
+
+| Item | Potential benefit | Effort | Evidence and trade-off | Action |
+| --- | --- | --- | --- | --- |
+| `heap` flag | None seen | S | Renderer private bytes about 230 MiB higher (52831526488) | Stay rejected |
+| Preloading | Faster navigation, more memory | S | Undoes a privacy patch | Stay rejected |
+| Weaker noise, uBlock or security | Some speed or memory | M | Loses protection | Stay rejected |
+| `-march=native` | Speed, unmeasured | S | Breaks other hardware | Stay rejected |
 
 ## Build candidate
 
