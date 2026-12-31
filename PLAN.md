@@ -72,92 +72,64 @@ Windows 11, i7-1360P, Iris Xe, 16 GB, five iterations, harness `2b62616`, Chromi
 
 ## Module 7: roadmap reassessment (2026-12-31)
 
-Replaces the 10 MiB minimum: adopt a saving of 2 MiB or more that is repeatable, low-risk and maintainable. Repeatable means two interleaved runs agree and each 95% interval excludes zero. Awaiting approval; nothing below is implemented.
+Accept a small, low-risk saving when the code proves it, even below benchmark noise. Behaviour changes and savings that depend on runtime need a test. Awaiting approval; nothing below is implemented.
 
-The harness still applies 10 MiB (`FLOOR` in `benchmarks/flags.py`). Iterations needed per arm for 2 MiB (estimate: 80% power, spread from 14 samples in [run 52865749514](https://github.com/DaniilPersonal/helium-windows/actions/runs/52865749514)):
+Evidence: **code** follows from source (sizes are calculated, not measured); **estimate** is theoretical; **observed** is one run; **benchmark** repeats. No saving of ours is benchmark-verified.
 
-| Idle metric | Iterations |
-| --- | --- |
-| Browser process private working set | under 5 |
-| GPU process | 26 |
-| Renderers | 46 |
-| Whole tree, late | 72 |
+Inputs: browser `d7719c05`, Chromium 159.0.8154.112. Shortcut (bang) list fetched 2026-12-31: 1.4 MB, 10,708 entries, 13,417 triggers. Simulated 64-bit sizes: list 2.08 MiB, per-profile index 0.96 MiB. Canvas buffers are width x height x 4: 7.9 MiB at 1080p, 31.6 MiB at 4K (8-bit).
 
-Ten-tab screens cannot resolve 2 MiB: two baselines differed by 57 MiB ([run 52831526488](https://github.com/DaniilPersonal/helium-windows/actions/runs/52831526488)).
+Effort: S under a day, M one to three days, L longer.
 
-Effort: S under a day, M one to three days, L longer. Benefits marked "est." are unmeasured.
+### Recommended: code-confirmed, low risk
 
-### Enablers (no product change)
+| ID | Change | Saving | Effort | Trade-off and check |
+| --- | --- | --- | --- | --- |
+| R1 | Interior `getImageData`: copy readback rows directly, dropping the temporary `readback` vector (`canvas_noising_helper.cc`) | One buffer of the read size, briefly | S | None expected; pixel-identity test |
+| R2 | Same path, 8-bit: read neighbours straight into the noise source | One more buffer, briefly | S | Keep failed-read handling; same test |
+| R3 | `TemplateURLDataFromBang`: drop `GenerateSyncGUID()`; the constructor already makes one | 13,417 UUIDs and about 0.6 MiB of short-lived allocations per list load (background thread) | S | None known |
+| R4 | 32-bit `Bang::id` | 0.10 MiB while running | S | None known |
 
-| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
+### Options that need a decision or test
+
+| ID | Change | Saving and evidence | Effort | Risk and trade-off | Recommendation |
 | --- | --- | --- | --- | --- | --- |
-| E1 Keep the test build | Expires 2027-01-03 (artifact API). Local copy on dev host | Hosted tests stay possible | S | Re-uploading publishes an unsigned build | Approve first |
-| E2 Measure 2 MiB | Not built. `FLOOR` is 10; table above | Makes every item below decidable | M | Hours of free runner time per comparison | Approve: parallel interleaved jobs, paired differences |
-| E3 Stock against fork | Days apart: fork +5 MiB idle, +4 MiB GPU (Stock and fork results) | Finds or clears a regression | S | None | Approve |
+| T1 | Seven startup features | Up to 6 MiB late idle, observed (run 52865749514) | M | Low to medium: startup-order bugs | Rerun, then decide |
+| T2 | WebGL memory flags | 120 MiB less GPU private bytes, working set unchanged, observed (52831526488) | S | Low: smoothness unchecked | Laptop test |
+| T3 | Disable spare page process | 10 to 30 MiB, estimate (`SpareRendererForSitePerProcess` on) | S | Medium: slower new-site loads | Measure both |
+| T4 | Compact shortcut list (one text buffer) | About 0.7 MiB, estimate from simulation | M | Low to medium: more custom code | Optional |
+| T5 | Load shortcut list on first `!` | Up to 3 MiB until used, calculated | M | Medium: first-use delay; host lookups need the list | Defer |
+| T6 | Buffer three rows while noising | One buffer per full read or export, calculated | M | Medium: rewrites noise loop | Defer |
+| T7 | One canvas readback | One GPU round trip per interior read, code | L | High: noise output must match | Defer |
+| T8 | Stop loading bar pulse | CPU and GPU during load, estimate | S | Medium: visible change | Trace first |
+| T9 | Delay uBlock localisation | Startup time, estimate | M | Medium: extension startup | Trace first |
+| T10 | Skip redundant frames | CPU, estimate | M | Medium: display glitches | Defer |
+| T11 | Freeze tabs on low memory | Under pressure only, estimate | M | Medium: tabs stop working | Defer |
+| T12 | `tiles`, `frames`, `driver` flags | None shown: one noisy run | S | Medium: blank areas, slow tab return | Defer |
 
-### Low implementation risk (default or flag change, reversible)
-
-| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
-| --- | --- | --- | --- | --- | --- |
-| L1 Startup features | Reopened. Late idle 190 MiB on, 196 off and control; one run (52865749514) | Up to 6 MiB; no clear startup gain | M | Off by default upstream; lazy services may expose ordering bugs | Test singly, adopt repeaters |
-| L2 `webgl` flags | Shortlisted. GPU private bytes 322 MiB against 443 and 449; working set unchanged; software GPU (52831526488) | Lower GPU commit | S | WebGL smoothness and correctness unchecked | Validate on laptop |
-| L3 `tiles` | Inconclusive. 458 MiB against 382 and 439, one run (52831526488) | Unknown | S | Blank areas when scrolling | Validate on laptop |
-| L4 `frames`, `driver` | Inconclusive. 476 and 409 MiB against 382 and 439, one run | Unknown | S | Slower tab return | Laptop, after L2 and L3 |
-| L5 Bang trigger strings | Deferred. Name and URL copied per trigger (source audit, `1e76334f`) | Unknown, may reach 2 MiB | S | Code change needs a build | Size the catalogue first |
-| L6 CPU features | `ThrottleRepeatedNoDamageFrames`, `SkipRedundantSendFrameChanged` off by default (159 source) | CPU, est. small | M | Frame or window glitches; harness barely measures this | Defer |
-
-### Medium implementation risk (behaviour or speed trade-off)
-
-| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
-| --- | --- | --- | --- | --- | --- |
-| M1 No spare renderer | New. `SpareRendererForSitePerProcess` on (159 source); three renderers at idle, one presumed spare | Est. over 2 MiB | S | Slower new-site navigation | Test memory and load time |
-| M2 Disable Cast | Reopened. `MediaRouter` on, discovery already delayed (159 source) | Unknown | S | Loses casting | Test; decide on result |
-| M3 Loading bar pulse | Deferred. Repeats with blur while loading (`location_bar_progress_view.cc`) | CPU and GPU during load | S | Visible change; needs a build | Trace first |
-| M4 Freeze tabs on memory pressure | `InfiniteTabsFreezingOnMemoryPressure` off (159 source) | Under pressure only | M | Background tabs stop working; no pressure test exists | Defer |
-| M5 uBlock localisation | Deferred. Synchronous at startup (`ublock-install-as-component.patch`) | Startup time, unknown | M | Extension startup order | Trace first |
-
-### High implementation risk (rendering, security or lost function)
-
-| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
-| --- | --- | --- | --- | --- | --- |
-| H1 Canvas single readback | Deferred. Second `readPixels` for interior rects (`canvas_noising_helper.cc`) | Faster small `getImageData` | L | Noise output must stay identical | Defer until pixel tests exist |
-| H2 Canvas temporary buffers | Deferred. `QuantizePixels` copies the pixels (same file) | About 32 MiB briefly for a 4K RGBA8 canvas | L | As H1 | Defer with H1 |
-| H3 Remove WebXR | Present: OpenXR on for Windows (159 source) | Package size; RAM est. near zero | M | Loses VR sites | Keep |
-| H4 Remove PDF drawing | Present: `enable_pdf_ink2` not overridden | Package size; RAM est. near zero | M | Loses annotation | Keep |
-| H5 Remove crash handler | Unlisted processes use 1.5 to 3 MiB (52865749514); identity unconfirmed | Est. up to 3 MiB | M | Loses crash reports | Keep |
-
-### Implemented, unvalidated
-
-| ID | Status and evidence | Benefit | Effort | Risk and trade-off | Action |
-| --- | --- | --- | --- | --- | --- |
-| V1 WebUI code cache | In first build (`c604726`) | Faster internal pages | S | Package size; memory effect unmeasured | Run `webui` and idle on/off |
-| V2 PGO and ThinLTO | Compiled (Module 3.1) | Speed | S | Mismatch warnings suppressed | Benchmark with E3 |
-| V3 Bang catalogue capacity | In first build (`4d93112c`) | Est. under a few MiB | S | None known | Keep |
-| V4 Upstream profiler and extension fixes | In first build (Build candidate) | Startup, extension CPU | S | None known | Keep |
-| V5 Settings code cache | Not cached (Module 2.2) | Faster Settings | L | Build patches, more memory or size | Defer until V1 |
-
-### Already in place: no action
+### Not recommended
 
 | Item | Evidence |
 | --- | --- |
-| Memory Saver, tab freezing | `memory-saving-by-default.patch`, `infinite-tab-freezing.patch` |
-| Deferred session restore | `lazy-session-restore.patch` |
-| No background mode after closing | `modify-default-prefs.patch` sets it off |
-| AI features and component extensions | `disable-ai.patch`, `remove-unused-ai-resources.patch` |
-| Hangouts extension | Built only with Google internal sources (159 `features.gni`) |
-| mDNS, service discovery, remoting, reporting, Safe Browsing | `flags.gn`; discovery follows mDNS |
-| Preloading, ripples | `disable-page-preloading.patch`, `disable-ink-ripple-effect.patch` |
-| Idle utility processes | Only network and storage (52865749514) |
-| Push and sync idle work | Module 5.1 source review |
+| Disable Cast | Estimate near zero: discovery already waits for use. Loses casting |
+| Share duplicate shortcut strings alone | 0.18 MiB, simulated; better covered by T4 |
+| Remove WebXR or PDF drawing | Smaller package; idle memory estimate near zero. Loses features |
+| Remove crash handler | 1.5 to 3 MiB process, identity unconfirmed. Loses crash reports |
+| `heap` flag | Renderer private bytes about 230 MiB higher, observed |
+| Preloading, weaker noise, uBlock or security, `-march=native` | Trade privacy, protection or compatibility for speed |
 
-### Rejected
+### Already in the first build
 
-| Item | Potential benefit | Effort | Evidence and trade-off | Action |
-| --- | --- | --- | --- | --- |
-| `heap` flag | None seen | S | Renderer private bytes about 230 MiB higher (52831526488) | Stay rejected |
-| Preloading | Faster navigation, more memory | S | Undoes a privacy patch | Stay rejected |
-| Weaker noise, uBlock or security | Some speed or memory | M | Loses protection | Stay rejected |
-| `-march=native` | Speed, unmeasured | S | Breaks other hardware | Stay rejected |
+| Item | Saving and evidence |
+| --- | --- |
+| Shortcut list capacity (`4d93112c`) | About 0.25 MiB, calculated |
+| Extension storage scan (#3296), task per extension event (#3298) | Less work, code |
+| Stack profiler off (#3270) | 265 ms startup, upstream benchmark |
+| WebUI code cache | Faster internal pages, estimate; larger package |
+| PGO and ThinLTO | Speed, estimate; mismatch warnings suppressed |
+
+### Already in place
+
+Memory Saver, tab freezing, deferred session restore, no background mode, no preloading or ripples, no AI or Hangouts extensions, no mDNS, remoting, reporting or Safe Browsing (patches and GN flags).
 
 ## Build candidate
 
