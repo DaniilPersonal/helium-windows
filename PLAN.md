@@ -74,24 +74,24 @@ Windows 11, i7-1360P, Iris Xe, 16 GB, five iterations, harness `2b62616`, Chromi
 
 Accept a small, low-risk saving when the code proves it, even below benchmark noise. Behaviour changes and savings that depend on runtime need a test. R1 to R4 and testing T1 to T3 are approved.
 
-Evidence: **code** follows from source (sizes are calculated, not measured); **estimate** is theoretical; **observed** is one run; **benchmark** repeats. Only T2's reserved GPU memory saving is benchmark-verified.
+Evidence: **code** follows from source (sizes are calculated, not measured); **estimate** is theoretical; **observed** is one run; **benchmark** repeats. Only T2's reserved GPU memory saving and the canvas read speed-up are benchmark-verified.
 
 Inputs: browser `d7719c05`, Chromium 159.0.8154.112. Shortcut (bang) list fetched 2026-12-31: 1.4 MB, 10,708 entries, 13,417 triggers. Simulated 64-bit sizes: list 2.08 MiB, per-profile index 0.96 MiB. Canvas buffers are width x height x 4: 7.9 MiB at 1080p, 31.6 MiB at 4K (8-bit).
 
 Effort: S under a day, M one to three days, L longer.
 
-### Implemented, not yet compiled
+### Implemented and built
 
-Browser `candidate/memory-2` at `e0c931d1`. [Patch lint](https://github.com/DaniilPersonal/helium/actions/runs/52977080636) and [source validation](https://github.com/DaniilPersonal/helium/actions/runs/52977080625) passed; neither compiles C++.
+Browser `candidate/memory-2` at `e0c931d1`; compiled and checked (see Build candidate).
 
-| ID | Change | Saving (code) | To verify after a build |
+| ID | Change | Saving (code) | Checked by |
 | --- | --- | --- | --- |
 | R1 | Interior `getImageData`: no temporary copy of the readback | One buffer of the read size, briefly | `canvas` check |
 | R2 | Same path, 8-bit: read neighbours straight into the noise source | One more buffer, briefly | `canvas` check |
 | R3 | Shortcut IDs generated once | 13,417 UUIDs, about 0.6 MiB of short-lived allocations per list load | Shortcuts work |
 | R4 | 32-bit `Bang::id`, packed with the category | 8 bytes per entry, 0.10 MiB | Shortcuts work |
 
-The `canvas` check compares 800 partial reads with full reads (8-bit and float16, both canvas modes). It [passes on the first build](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977768803), the baseline.
+The `canvas` check compares 800 partial reads with full reads (8-bit and float16, both canvas modes).
 
 ### Test results (2026-12-31)
 
@@ -100,7 +100,7 @@ First build, Windows Server 2025 without a GPU, harness `e4f1e34`. Median change
 | ID | Result | Decision |
 | --- | --- | --- |
 | T1 startup features | [Together](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977777799), late idle -2.2 MiB [-7.1, +5.4]: the earlier 6 MiB did not repeat. One at a time ([1](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977782534), [2](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977787762), [3](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977793245), [4](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977799825)), no change clearly exceeded `control` | Do not adopt |
-| T2 WebGL flags | [GPU private bytes -75 MiB](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977802392) [-100, -64], second run to show it (earlier -120). Working set, tab switch and scroll: no clear change | Adopt if the laptop check passes |
+| T2 WebGL flags | [GPU private bytes -75 MiB](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977802392) [-100, -64], second run to show it (earlier -120). Working set, tab switch and scroll: no clear change | Optional; laptop check first |
 | T3 no spare process | [One fewer renderer](https://github.com/DaniilPersonal/helium-windows/actions/runs/52977773122): renderer memory -5.8 MiB [-8.8, -2.2]; whole tree -3.4 [-10.8, +2.6]. New-site load +32 ms [+24, +36], about 23% slower | Do not adopt |
 
 T2 still needs a real GPU and a visual check: use WebGL pages with `--enable-features=WebGLDiscardBackBuffer,WebGLDeleteBuffersInBackground` on the laptop.
@@ -146,11 +146,24 @@ Memory Saver, tab freezing, deferred session restore, no background mode, no pre
 
 ## Build candidate
 
-Next: Windows branch `candidate/memory-2`, browser `e0c931d1` (R1 to R4). **Do not build it without approval.** The C++ has not been compiled.
+Unsigned x64, built 2026-12-31: Windows `31fff0f`, browser `e0c931d1`, [run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52990063534), one 54-minute job under a 90-minute limit (about $14 estimated from the first build; billing and remaining trial allowance not checked). Compilation and PGO/ThinLTO check passed. [Artifact](https://github.com/DaniilPersonal/helium-windows/actions/runs/52990063534/artifacts/18343850534) expires **2027-01-04**; copy in `~/var/helium-builds/run-52990063534` on the dev host. Not merged or published.
 
-- [x] CI runs patch lint and the benchmark tests.
-- [ ] After approval, build, then run `memory-screen/canvas-N` with the new run ID and check search shortcuts.
+[Comparison with the first build](https://github.com/DaniilPersonal/helium-windows/actions/runs/52999536331) (Windows Server 2025, no GPU, harness in that run's commit). `chrome.dll` differs between the builds.
+
+| Check | Result |
+| --- | --- |
+| Canvas pixels | 0 mismatches in 800 reads, both builds |
+| Shortcuts | `!w !gh !yt !a !hn` passed, both builds |
+| 1 px canvas read | 2.45 to 2.19 µs, -10% [-18, -2] |
+| 512 px canvas read | 6.27 to 5.25 ms, -16% [-24, -13] |
+| Idle and 10-tab memory, page load, input, script | No clear change |
+| Startup | Inconclusive: warm starts split near 0.5 s and 2.9 s in every arm |
+
+Canvas times: five runs per build, first build always measured first; an [earlier run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52998212877) showed the same direction. Other metrics: eight alternating iterations with a repeat of the first build as control. R1 and R2's brief memory savings were not measured.
+
+- [x] Build, canvas pixels, shortcuts, hosted comparison.
 - [ ] Smoke-test on Windows, complete the Module 2.2 checks, benchmark against stock and check `webgl`.
+- [ ] Optional: T2 laptop check.
 - [ ] Upstream browser `718ef394` (command refactor, no performance purpose) is not pinned. Take it with the next upstream update.
 
 First x64 build (2026-12-30): Windows `6ebc26dc`, browser `d7719c05`, [run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715), one 68-minute job (about $17.50 at list price; billing not checked). Unsigned, without auto-update. [Artifacts](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715/artifacts/18210523031) and symbols expire **2027-01-03**; hosted screens need them. The installers and portable ZIP are also in `~/var/helium-builds/run-52668378715` on the dev host.
