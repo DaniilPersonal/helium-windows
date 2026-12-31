@@ -92,7 +92,7 @@ CANVAS_SCRIPT = """(() => {
     return (performance.now() - start) / count;
   };
   return {reads, mismatches, noised, formats,
-          read_1px: time(500, 1), read_512px: time(50, 512)};
+          read_1px_us: 1000 * time(20000, 1), read_512px_us: 1000 * time(100, 512)};
 })()"""
 # Identical for every browser under test.
 BROWSER_ARGS = [
@@ -473,8 +473,8 @@ class Run:
             result = cdp.evaluate(CANVAS_SCRIPT, browser.session(f"id={token}"))
             for key in ("formats", "reads", "mismatches", "noised"):
                 yield f"canvas_{key}", result[key], "count"
-            for key in ("read_1px", "read_512px"):
-                yield f"canvas_{key}", result[key], "ms"
+            for key in ("read_1px_us", "read_512px_us"):
+                yield f"canvas_{key}", result[key], "us"
             browser.quit()
         finally:
             browser.close()
