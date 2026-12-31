@@ -70,23 +70,46 @@ Windows 11, i7-1360P, Iris Xe, 16 GB, five iterations, harness `2b62616`, Chromi
 - [x] Bang catalogue releases unused capacity (browser `4d93112c`). Saving unmeasured, likely under a few MiB.
 - [ ] Needs a build and profile before changing: canvas double readback and extra noising buffer (output must stay byte-identical), loading bar animation, uBlock localisation at startup, per-trigger bang string copies.
 
+## Module 6.1: remaining opportunities (2026-12-31)
+
+Source review plus one hosted A/B run. No browser change met the bar of measured benefit or clearly safe.
+
+| Area | Finding |
+| --- | --- |
+| GPU and tab reclamation | Memory Saver and infinite tab freezing are already on. `webgl` still needs the laptop (Module 4.1). `InfiniteTabsFreezingOnMemoryPressure` is off and untested: the screen applies no memory pressure. |
+| Canvas and allocations | Extra readback and temporary buffers confirmed in source. Changing them risks different noise output and needs a build and pixel tests. Deferred. |
+| Background workers and services | At idle the only utility processes are network and storage. No change. |
+| Field trials, startup | Seven features off by default showed no clear gain (below). `WebGLMemoryExperiments` in Chromium's trial config matches the `webgl` flags. |
+| Extension overhead | Upstream's two extension fixes are already pinned. uBlock localisation at startup is unmeasured. |
+| Animations | Ripples are already off. The loading bar pulse repaints while a page loads; cost unmeasured. |
+| Unused features | AI features are already removed. Others need approval (below). |
+
+[Startup feature run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52865749514): `windows-2025` runner, Windows `2b183cb`, build run 52668378715 (browser `d7719c05`), seven iterations. `control` repeats `off`.
+
+| Median | off | on | control |
+| --- | --- | --- | --- |
+| Fresh-profile startup, ms | 1400 | 1453 | 1411 |
+| Warm startup, ms | 439 | 412 | 407 |
+| Idle private working set, MiB | 210 | 210 | 208 |
+| Late idle private working set, MiB | 196 | 190 | 196 |
+
+- Features: `DeferredDownloadHistoryLoading`, `DeferHistoryBackendInit`, `DeferSessionStorageScavengingOnStartup`, `DeferSpellcheckInitialization`, `LazyKeyedServiceInstantiation`, `GpuInitOptimization`, `SendGPUChannelEarly`.
+- The 6 MiB late-idle drop is below the 10 MiB floor. Not adopted.
+
+Needs approval, not changed:
+
+- [ ] Stop the loading bar pulse after a few seconds (visible change).
+- [ ] Remove or disable Cast, WebXR or PDF ink annotation. Each loses a feature, and none has a measured cost.
+
 ## Build candidate
 
-Branch `candidate/memory-1` in both repositories. Browser `d7719c05`: fork `main` (including upstream's extension storage and event fixes and other changes since `e90dedf8`), the bang fix and upstream's patch refresh `c52cabb9`, without which the settings shortcut patch fails validation. Windows adds PGO validation, the WebUI code cache and the flag test.
+Next: Windows branch `candidate/memory-2`, browser `d7719c05` (unchanged). It adds only CI and test changes, so its binaries should match the first x64 build. **Do not build it.** Build again once a browser or packaging change is adopted.
 
-- [x] Both branches pushed, browser first.
-- [x] Workflows enabled in both forks (Actions disabled and re-enabled through the API). Pushes now start runs.
-- [x] Hosted validation passed. Browser `d7719c05`: [Code Validation](https://github.com/DaniilPersonal/helium/actions/runs/52612514850) and [patch and i18n lint](https://github.com/DaniilPersonal/helium/actions/runs/52612514868). Windows `551c829`: [patch lint](https://github.com/DaniilPersonal/helium-windows/actions/runs/52613999290). Windows unit tests passed locally only; no workflow runs them.
-- [x] Build prepared (2026-12-30):
-  - Pins: browser `d7719c05`, Chromium 159.0.8154.112, revision 4. Source and dependency URLs respond. The x64 PGO profile downloads and verifies.
-  - All 477 browser and Windows patches apply to the files from the build's Chromium, uBlock and WinSparkle archives. None targets a pruned file. Patch lint and 14 benchmark tests passed.
-  - Depot: the `depot-managed-runners` app covers all organisation repositories. `DEPOT_WINDOWS_RUNNER` is `depot-windows-2025-64` (64 vCPU, 256 GB RAM, 250 GB disk).
-  - Estimate: 57 to 70 minutes, $15 to $18 at [$0.256/min](https://depot.dev/docs/github-actions/runner-types) list price, before any plan allowance. Based on four upstream x64 builds on this runner (2026-12-08 to 18). Build jobs time out after 90 minutes (about $23 at list price).
-  - Unsigned, without auto-update (no WinSparkle variables). Artifacts and symbols expire after 4 days.
-- [x] First x64 build (2026-12-30, Windows `6ebc26dc`, browser `d7719c05`): [run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715) passed in one 68-minute job, no retry (about $17.50 at list price; Depot billing not checked).
-  - The job queued until the organisation's runner group was opened to public repositories.
-  - [`helium-x86_64-unsigned`](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715/artifacts/18210523031) (installer, mini installer, portable ZIP) and symbols expire 2027-01-03. Not run on Windows yet.
-- [ ] Smoke-test on Windows, complete the Module 2.2 checks and benchmark against stock.
+- [x] CI runs patch lint and the benchmark tests ([run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52865816024)).
+- [ ] Smoke-test the first x64 build on Windows, complete the Module 2.2 checks, benchmark against stock and validate `webgl` and `tiles`.
+- [ ] Upstream browser `718ef394` (command refactor, no performance purpose) is not pinned. Take it with the next upstream update.
+
+First x64 build (2026-12-30): Windows `6ebc26dc`, browser `d7719c05`, [run](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715), one 68-minute job (about $17.50 at list price; billing not checked). Unsigned, without auto-update. [Artifacts](https://github.com/DaniilPersonal/helium-windows/actions/runs/52668378715/artifacts/18210523031) and symbols expire **2027-01-03**; hosted screens need them. The installers and portable ZIP are also in `~/var/helium-builds/run-52668378715` on the dev host.
 
 ### Changes newer than stock
 
