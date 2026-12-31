@@ -85,6 +85,7 @@ jobs:
             "--browser=new=$env:NEW" "--browser=control=$env:FIRST" `
             --scenarios @scenarios --tabs 10 --iterations 8 `
             --browser-arg=--use-angle=d3d11 --browser-arg=--ignore-gpu-blocklist `
+            --browser-arg=--disable-backgrounding-occluded-windows `
             --output results
       - uses: actions/upload-artifact@v4
         if: always()
