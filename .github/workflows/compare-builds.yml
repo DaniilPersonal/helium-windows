@@ -1,0 +1,95 @@
+name: Compare builds
+
+# Manual only: push a tag compare/SET-N. SET is check (functional tests on the
+# first build only) or full (both builds, functional tests and benchmarks).
+# Uses free standard runners and existing builds.
+on:
+  push:
+    tags: ['compare/**']
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  FIRST_RUN: '52668378715'
+  NEW_RUN: '52990063534'
+
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(startsWith(github.ref_name, 'compare/full-') && '["functional", "startup", "pages"]' || '["functional"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/download-artifact@v4
+        with:
+          name: helium-x86_64-unsigned
+          run-id: ${{ env.FIRST_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/first
+      - uses: actions/download-artifact@v4
+        if: startsWith(github.ref_name, 'compare/full-')
+        with:
+          name: helium-x86_64-unsigned
+          run-id: ${{ env.NEW_RUN }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/new
+      - name: Extract the portable builds
+        shell: pwsh
+        run: |
+          foreach ($build in 'first', 'new') {
+            if (-not (Test-Path "$env:RUNNER_TEMP/$build")) { continue }
+            $zip = @(Get-ChildItem "$env:RUNNER_TEMP/$build" -Recurse -Filter *.zip)
+            if ($zip.Count -ne 1) { throw "expected one portable ZIP, found $($zip.Count)" }
+            Expand-Archive $zip[0].FullName "$env:RUNNER_TEMP/browser-$build"
+            $exe = Get-ChildItem "$env:RUNNER_TEMP/browser-$build" -Recurse -Filter chrome.exe |
+              Sort-Object { $_.FullName.Length } | Select-Object -First 1
+            if (-not $exe) { throw 'chrome.exe not found' }
+            "$($build.ToUpper())=$($exe.FullName)" >> $env:GITHUB_ENV
+          }
+          powercfg /setactive SCHEME_BALANCED
+      - name: Canvas pixels and search shortcuts
+        if: matrix.part == 'functional'
+        shell: pwsh
+        run: |
+          $failed = @()
+          $builds = [ordered]@{ first = $env:FIRST; new = $env:NEW }
+          foreach ($label in $builds.Keys) {
+            if (-not $builds[$label]) { continue }
+            "== $label"
+            python benchmarks/bench.py run "--browser=$label=$($builds[$label])" `
+              --scenarios canvas --iterations 5 --output "results/canvas-$label"
+            if ($LASTEXITCODE) { $failed += "canvas $label" }
+            python -c "import json,sys; s={r['metric']:r for r in json.load(open(sys.argv[1]))['summary']}; sys.exit(s['canvas_mismatches']['max']>0 or s['canvas_noised']['min']==0)" "results/canvas-$label/results.json"
+            if ($LASTEXITCODE) { $failed += "pixels $label" }
+            python benchmarks/shortcuts.py $builds[$label]
+            if ($LASTEXITCODE) { $failed += "shortcuts $label" }
+          }
+          if ($failed) { throw "failed: $($failed -join ', ')" }
+          exit 0
+      - name: Benchmark
+        if: matrix.part != 'functional'
+        shell: pwsh
+        run: |
+          # `control` repeats the first build to show the run-to-run spread.
+          $scenarios = if ('${{ matrix.part }}' -eq 'startup') { 'startup', 'idle' }
+                       else { 'load', 'tabs' }
+          python benchmarks/bench.py run "--browser=first=$env:FIRST" `
+            "--browser=new=$env:NEW" "--browser=control=$env:FIRST" `
+            --scenarios @scenarios --tabs 10 --iterations 8 `
+            --browser-arg=--use-angle=d3d11 --browser-arg=--ignore-gpu-blocklist `
+            --output results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compare-${{ matrix.part }}
+          path: results
+          if-no-files-found: ignore
+          retention-days: 30

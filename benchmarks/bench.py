@@ -79,7 +79,20 @@ CANVAS_SCRIPT = """(() => {
       }
     }
   }
-  return {reads, mismatches, noised, formats};
+  // Time reads inside the canvas, which take the path that reads neighbours.
+  const big = Object.assign(document.createElement('canvas'),
+                            {width: 1024, height: 1024});
+  const context = big.getContext('2d');
+  context.fillStyle = '#357';
+  context.fillRect(0, 0, 1024, 1024);
+  const time = (count, size) => {
+    context.getImageData(1, 1, size, size);
+    const start = performance.now();
+    for (let i = 0; i < count; i++) context.getImageData(1, 1, size, size);
+    return (performance.now() - start) / count;
+  };
+  return {reads, mismatches, noised, formats,
+          read_1px: time(500, 1), read_512px: time(50, 512)};
 })()"""
 # Identical for every browser under test.
 BROWSER_ARGS = [
@@ -460,6 +473,8 @@ class Run:
             result = cdp.evaluate(CANVAS_SCRIPT, browser.session(f"id={token}"))
             for key in ("formats", "reads", "mismatches", "noised"):
                 yield f"canvas_{key}", result[key], "count"
+            for key in ("read_1px", "read_512px"):
+                yield f"canvas_{key}", result[key], "ms"
             browser.quit()
         finally:
             browser.close()
